@@ -1,45 +1,31 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v11
---  ★ 本轮修复 / 新增清单
---    1. 缩放方块仍不在主UI右下角：v10 用「独立 ScreenGui + 每帧
---       AbsolutePosition 计算」，但窗口刚建时 AbsoluteSize=0 -> clamp 到(0,0)
---       左上角；且找到的「最大 Frame」常是全屏容器不是窗口本体。
---       v11 改成：找含标题 TextLabel 的【最近合格祖先 Frame】= winFrame，
---       手柄直接 Parent=winFrame，Position=UDim2.new(1,-26,1,-26)+
---       AnchorPoint(1,1)。scale 相对父级，必然在右下角，与 AbsoluteSize 无关；
---       UIScale 挂 winFrame，手柄触发范围随缩放自动同步。删掉每帧坐标循环，
---       改每 1 秒只检查 Parent 是否被清并重挂。
---    2. 退出到 Roblox 主界面再进不自动：这是硬边界。OnTeleport+queue 只在
---       同进程内传送生效（你已验证换服可用）。退出 experience = 新客户端实例，
---       旧进程队列全灭，任何 Luau 都做不到。v11 补第二通道：写一行
---       loadstring(HttpGet(固定URL)) 到 autoexec 文件，并明确提示必须把
---       【这一行】放进执行器「自动执行列表」（和 luarmor 那行同一个位置）。
---    3. 武器攻击速度改不了：v10 的 resolveGun 只在 3 秒加载里异步跑一次，
---       PlayerScripts 未就绪就永远 GUN.client=nil -> boostGun 直接 return。
---       v11 加 resolveGunNow 同步兜底 + speedOn 循环每秒重试 + 滑条改动
---       立即重写 FireRate + 「强制重新接管」按钮 + 状态栏显示已/未接管。
---    4. 每帧命中上限 Max 8 -> 100（主循环不夹 8）。
---    5. 自动装备改成「最后一个武器」：删掉伤害评估整段（也减轻大厅加载），
---       GetChildren 顺序最后一个 Tool，一次 EquipTool，不再全部挂角色。
---    6. 新增第三个栏目「自动瞄准」：自动把角色面向最近僵尸（只改朝向不改
---       位置）、映射攻击键持续开火；没有僵尸也持续攻击。抽出统一 fireDir()，
---       光环与持续攻击共用同一方向，避免服务端方向一致性校验判异常。
---    7. 浮动小方块文字「光环」->「攻击」；自动瞄准内控件名「持续攻击」。
+--  杀戮光环 V3  ·  带UI完整版 v12
+--  ★ 本轮改动
+--    1. 删掉「自动瞄准」整个栏目与全部逻辑（Tab / 分组 / 配置 / fireDir
+--       里的目标锁定分支 / 持续攻击循环 / 最近僵尸扫描 / 模拟左键）。
+--       开火方向回到 v8 原样：恒取相机朝向的 XZ 单位向量。
+--    2. 在【光环】栏目里新建两个分组（不是新 Tab）：
+--       「通用功能」= 飞行 / 穿墙 / 枪无后坐力
+--       「跳波」= 开启时重复 WaveRemotes.SkipVote:FireServer(true)
+--    3. 自动注入补强：入口一行写到 4 个常见自动执行路径，保留
+--       OnTeleport 队列（服务器内换服已验证可用）+ 一键复制剪贴板。
+--       ★ 退出到 Roblox 主界面再进 = 新客户端进程，队列与 getgenv 全灭，
+--       任何 Luau 都跨不过去；唯一通路是执行器 AutoExecute 列表里放那一行。
 --  ★ 保留：v8 真链路核心、蓝色 Linoria 原版格式、3 秒渐进加载、全静默
 --    （print/warn 0 处）、中文文案前置 TXT、零空行、范围/冷却/两个独立值、
---    隐藏键右ALT可录、隐藏时手柄+系统光标收起、颜色独立存盘。
+--    每帧上限100、自动装备最后一把、武器速度强制接管+关时还原、
+--    缩放手柄挂进主窗口 Frame 右下角、隐藏键右ALT可录、颜色独立存盘。
 -- ============================================================
 -- ---------- 头部：全部中文文案前置 ----------
 local TXT = {
     LIB_FAIL = '× 界面库拉取失败：',
     LIB_OK = '界面库已载入（保留默认蓝色主题）',
-    WIN_OK = '窗口已建立（三个栏位 / 蓝色）',
+    WIN_OK = '窗口已建立（两个栏位 / 蓝色 / 光环页三个分组）',
     TAB_MAIN = '光环',
-    TAB_AIM = '自动瞄准',
     TAB_SET = '设置',
     GBOX_AURA = '杀戮光环',
-    GBOX_AIM = '自动瞄准',
-    GBOX_AIM_STATE = '瞄准状态',
+    GBOX_GEN = '通用功能',
+    GBOX_WAVE = '跳波',
     GBOX_SET = '参数设置',
     GBOX_UI = '界面',
     SW_AURA = '杀戮光环总开关',
@@ -67,37 +53,47 @@ local TXT = {
     LAST_OVERRIDE = '指定武器名(留空=最后一个)',
     LAST_OVERRIDE_TIP = '填了强制装备这把；留空自动取最后一个',
     LAST_NOW = '当前武器：',
-    SW_AIM = '自动瞄准',
-    SW_AIM_TIP = '自动把角色面向离自己最近的僵尸（只改朝向，不改位置）',
-    SW_AIM_FIRE = '持续攻击',
-    SW_AIM_FIRE_TIP = '映射攻击键：按间隔持续发一次合法开火；没有僵尸也照常攻击',
-    AIM_IV = '攻击间隔(秒)',
-    AIM_IV_TIP = '持续开火的间隔；别低于 0.08',
-    AIM_RANGE = '瞄准范围(0=全图找最近)',
-    AIM_RANGE_TIP = '0 = 全图里找最近一只；填数字只在该半径内找',
-    SW_AIM_MOUSE = '改用模拟左键',
-    SW_AIM_MOUSE_TIP = '默认发真链路 GunFire 更稳；开启后改按鼠标左键（部分执行器不支持）',
-    AIM_ST1 = '目标：无',
-    AIM_ST2 = '朝向：跟随相机',
-    AIM_INFO1 = '有僵尸：转向最近一只并让开火方向跟着它',
-    AIM_INFO2 = '没僵尸：不转向，但仍按间隔持续攻击',
+    -- 通用功能
+    SW_FLY = '飞行',
+    SW_FLY_TIP = 'BodyVelocity+BodyGyro，WASD 移动 / 空格上升 / 左Shift 下降',
+    FLY_SPEED = '飞行速度',
+    FLY_SPEED_TIP = '默认 50，别调太大以免穿图',
+    SW_NOCLIP = '穿墙',
+    SW_NOCLIP_TIP = '每帧把角色所有部件 CanCollide 关掉，关闭时逐件还原',
+    SW_NORECOIL = '枪无后坐力',
+    SW_NORECOIL_TIP = '把 EquippedConfig 里 recoil/kick/punch/sway 类数值置 0，关闭时还原',
+    GEN_ST = '通用功能：待命',
+    GEN_INFO1 = '飞行与穿墙可同时开；关掉后自动清理并还原',
+    GEN_INFO2 = '角色重生会自动重新应用已开启的开关',
+    -- 跳波
+    SW_WAVE = '跳波(重复投票跳过)',
+    SW_WAVE_TIP = '开启时按间隔重复 WaveRemotes.SkipVote:FireServer(true)',
+    WAVE_IV = '跳波间隔(秒)',
+    WAVE_IV_TIP = '默认 0.5 秒一次；别低于 0.2，会被服务端限流',
+    WAVE_ST = '跳波：待命',
+    WAVE_INFO1 = '远程 = ReplicatedStorage.Remotes.WaveRemotes.SkipVote',
+    WAVE_INFO2 = '固定参数 true，与你给的代码一字不差',
+    -- 自动注入
     SW_KEEP = '自动注入(换服/传送后重跑)',
     SW_KEEP_TIP = 'Infinite Yield 6.5 同款：OnTeleport 排一行固定网址 loadstring',
     SW_AE = '写入自动执行入口文件',
-    SW_AE_TIP = '额外写一行固定网址到 autoexec 目录，供执行器每次进游戏重跑',
+    SW_AE_TIP = '额外把一行固定网址写到 4 个常见自动执行路径，供执行器每次进游戏重跑',
     URL = '固定脚本网址',
     URL_TIP = '默认你的 GitHub raw 链接；换服后由执行器重新 HttpGet 最新版',
     KEEP_STATE = '状态：',
+    AE_STATE = '入口文件：',
     KEEP_REQUEUE = '立即重新排队',
     AE_COPY = '复制入口到剪贴板',
-    KEEP_INFO1 = '服务器内换服：已验证可用（OnTeleport 队列）',
-    KEEP_INFO2 = '退出到 Roblox 主界面再进：队列随旧进程销毁，脚本层无解',
-    KEEP_INFO3 = '必须把【这一行】放进执行器自动执行列表（和 luarmor 同一位置）',
-    KEEP_INFO4 = 'luarmor 下载的是缓存文件，不是 autoexec；但那行仍靠执行器重跑',
-    KEEP_INFO5 = '请先把本文件上传到你 Git 仓库的 jssc.lua 路径',
+    KEEP_INFO1 = '服务器内换服：已验证可用（OnTeleport 队列，保留不动）',
+    KEEP_INFO2 = '退出到 Roblox 主界面再进 = 新客户端进程，旧队列全灭，脚本层无解',
+    KEEP_INFO3 = '必须把【这一行】放进执行器自动执行列表（和 luarmor 那行同一位置）',
+    KEEP_INFO4 = 'luarmor 下载的是缓存文件不是 autoexec，但那行仍靠执行器重跑',
+    KEEP_INFO5 = '若 luarmor 那行退出重进也不自动，就是执行器没开自动执行，脚本到此为止',
+    KEEP_INFO6 = '请先把本文件上传覆盖你 Git 仓库的 jssc.lua 路径',
+    -- 界面
     SCALE = '界面缩放(0.6~1.6)',
     SCALE_TIP = '只改整体大小，不改控件排列与蓝色主题',
-    SCALE_INFO = '右下角深色小方块可拖动改大小，已挂进主窗口内部',
+    SCALE_INFO = '右下角深色小方块已挂进主窗口内部，位置随缩放同步',
     KEY_LBL = '隐藏键：',
     KEY_REC = '点击录制新快捷键',
     KEY_RECING = '请按任意键…',
@@ -124,7 +120,7 @@ local TXT = {
     ST2 = '僵尸：0　本轮命中：0',
     DIAG_TITLE = '一键诊断',
     DIAG_BTN = '显示当前状态',
-    DIAG_LINE = '远程与武器状态已写入内存表，控制台保持静默',
+    DIAG_LINE = '状态已写入内存表，控制台保持静默',
     NOTIFY_TITLE = '杀戮光环 V3',
     NOTIFY_OK = '注入成功 | 右ALT 隐藏界面 | 配置已载入',
     NOTIFY_CFG = '配置',
@@ -133,7 +129,7 @@ local TXT = {
     NOTIFY_KEY_REC = '录制快捷键',
     NOTIFY_KEY_GO = '现在按任意键盘按键',
     NOTIFY_KEY_OK = '快捷键已保存',
-    NOTIFY_COPY_OK = '入口已复制，请粘进执行器自动执行列表',
+    NOTIFY_COPY_OK = '入口已复制，请粘进执行器自动执行列表（和 luarmor 同一位置）',
     NOTIFY_COPY_FAIL = '当前执行器不支持剪贴板，请手动复制设置页那行网址',
     NOTIFY_GUN_OK = '武器已重新接管，速度可改了',
     NOTIFY_GUN_NO = '仍未找到 GunClient，请进游戏后再点一次',
@@ -148,9 +144,15 @@ local LOG_ENABLED = false
 local CFG_FILE = 'ZombieAuraV3_Config.json'
 local COLOR_FILE = 'ZombieAuraV3_Colors.json'
 local MAIN_FILE = 'ZombieAuraV3.lua'
-local AE_FILE = 'autoexec/ZAV3_AutoExec.lua'
+local AE_PATHS = {
+    'autoexec/ZAV3_AutoExec.lua',
+    'autoexecute/ZAV3_AutoExec.lua',
+    'AutoExecute/ZAV3_AutoExec.lua',
+    'ZAV3_AutoExec.lua',
+}
 local STEP_WAIT = 0.5
 local BOOST_KEYS = {'Damage','FireRate','BulletSpeed','MaxRange','BlastPower','PelletCount','SpreadAngle','Penetration','SoundCooldown','TracerWidth'}
+local RECOIL_WORDS = {'recoil','kick','punch','sway','bob','shake','spreadangle'}
 -- ---------- 全静默日志：无 print / warn 调用，只写内存表 ----------
 local genv = (type(getgenv) == 'function') and getgenv() or _G
 genv.ZAV3_LOG = {}
@@ -188,11 +190,12 @@ local Cfg = {
     weaponFireRate = 0.01,
     equipOn = false,
     lastWeapon = '',
-    aimOn = true,
-    aimFire = true,
-    aimInterval = 0.15,
-    aimRange = 0,
-    aimMouse = false,
+    flyOn = false,
+    flySpeed = 50,
+    noclipOn = false,
+    noRecoilOn = false,
+    waveOn = false,
+    waveInterval = 0.5,
     keepAlive = true,
     writeAE = true,
     autoUrl = DEFAULT_URL,
@@ -249,28 +252,26 @@ local function CfgSave()
 end
 loadOne(CFG_FILE, Cfg, true)
 loadOne(COLOR_FILE, Cfg, false)
-if (Cfg.cfgVer or 0) < 11 then
-    Cfg.cfgVer = 11
+if (Cfg.cfgVer or 0) < 12 then
+    Cfg.cfgVer = 12
     Cfg.autoUrl = DEFAULT_URL
-    Cfg.lastWeapon = ''
 end
 CfgSave()
 local function rgb(t)
     return Color3.fromRGB(tonumber(t[1]) or 30, tonumber(t[2]) or 33, tonumber(t[3]) or 39)
 end
 -- ---------- 共享前向声明 ----------
-local Library, ThemeManager, SaveManager, Window, Tabs, Box, AimBox, AimStateBox, SetBox, UiBox
+local Library, ThemeManager, SaveManager, Window, Tabs, Box, GenBox, WaveBox, SetBox, UiBox
 local HOST, libScreen, winFrame, scaleObj
 local resizeHandle, floatGui, floatBtn
 local splashGui, splashLbl
-local UI_KeyLbl, UI_RecBtn, UI_KeepState, UI_State1, UI_State2
-local UI_SpeedLbl, UI_GunLbl, UI_LastLbl, UI_AimSt1, UI_AimSt2
+local UI_KeyLbl, UI_RecBtn, UI_KeepState, UI_AEState, UI_State1, UI_State2
+local UI_SpeedLbl, UI_GunLbl, UI_LastLbl, UI_GenSt, UI_WaveSt
 local toggleUI, applyScale, applyColors, applyHiddenState, setLabel, notify
 local recordingKey, uiHidden = false, false
-local dir, char, GunFire, GunHit
+local dir, char, GunFire, GunHit, SkipVote
 local GUN = { client = nil }
 local savedCfg = nil
-local aimTarget = nil
 local originOffset = genv.__zOriginOffset or Vector3.new(0, 0, 0)
 local FALLBACK_INTERNAL = 'BloodPistol'
 genv.__zNameMap = genv.__zNameMap or { ['血之手枪'] = 'BloodPistol' }
@@ -282,6 +283,7 @@ local function findRemote(group, leaf)
 end
 GunFire = findRemote('NetRemotes', 'GunFire')
 GunHit = findRemote('GunRemotes', 'GunHit')
+SkipVote = findRemote('WaveRemotes', 'SkipVote')
 if not GunFire then
     local a = RS:FindFirstChild('Remotes')
     local b = a and a:FindFirstChild('NetRemotes')
@@ -292,7 +294,6 @@ local function bind()
     char = lp.Character
 end
 bind()
-lp.CharacterAdded:Connect(function(c) char = c end)
 WS.ChildRemoved:Connect(function(o) if dir and o == dir then dir = nil end end)
 local function zid(z)
     local n = tonumber(z.Name:match('%d+') or '')
@@ -329,17 +330,8 @@ local function myRoot()
     local c = curChar()
     return c and c:FindFirstChild('HumanoidRootPart') or nil
 end
--- ★ 统一开火方向：自动瞄准开着且有目标 -> 指向目标（与角色已转的朝向一致）；
---   否则取相机/角色朝向的 XZ 单位向量。光环与持续攻击共用，方向不自相矛盾。
+-- ★ v8 原样：开火方向恒取相机/角色朝向的 XZ 单位向量（自动瞄准已删）
 local function fireDir()
-    if Cfg.aimOn and aimTarget then
-        local hr = myRoot()
-        if hr then
-            local d = aimTarget - hr.Position
-            local h = Vector3.new(d.X, 0, d.Z)
-            if h.Magnitude > 1e-4 then return h.Unit end
-        end
-    end
     local cam = workspace.CurrentCamera
     local v = cam and cam.CFrame.LookVector or nil
     if not v then
@@ -349,21 +341,6 @@ local function fireDir()
     local h = Vector3.new(v.X, 0, v.Z)
     if h.Magnitude < 1e-4 then return Vector3.new(0, 0, -1) end
     return h.Unit
-end
-local function nearestZombie()
-    if not dir then return nil end
-    local hr = myRoot()
-    if not hr then return nil end
-    local best, bd = nil, math.huge
-    for _, z in ipairs(dir:GetChildren()) do
-        local zr = rootOf(z)
-        if zr then
-            local d = (zr.Position - hr.Position).Magnitude
-            if Cfg.aimRange > 0 and d > Cfg.aimRange then continue end
-            if d < bd then best, bd = zr.Position, d end
-        end
-    end
-    return best
 end
 -- ---------- 自动装备：最后一个武器 ----------
 local function allTools()
@@ -425,7 +402,6 @@ local function restoreGun()
     end
     for k, v in pairs(savedCfg) do cfg[k] = v end
 end
--- ★ 同步兜底：不再依赖 3 秒加载里那一次异步扫描
 local function resolveGunNow()
     local senv = getsenv or get_senv or (syn and syn.getsenv)
     if type(senv) ~= 'function' then return false end
@@ -470,6 +446,128 @@ local function setSpeed(v)
         setLabel(UI_SpeedLbl, TXT.SPEED_REST)
     end
 end
+-- ---------- 枪无后坐力（独立快照，关时还原）----------
+local recoilSaved = {}
+local function isRecoilKey(k)
+    local lk = tostring(k):lower()
+    for _, w in ipairs(RECOIL_WORDS) do
+        if lk:find(w, 1, true) then return true end
+    end
+    return false
+end
+local function applyNoRecoil()
+    if not Cfg.noRecoilOn or not GUN.client then return end
+    local cfg = GUN.client.EquippedConfig
+    if type(cfg) ~= 'table' then return end
+    for k, v in pairs(cfg) do
+        if type(v) == 'number' and isRecoilKey(k) then
+            if recoilSaved[k] == nil then recoilSaved[k] = v end
+            cfg[k] = 0
+        end
+    end
+end
+local function restoreNoRecoil()
+    if not GUN.client then return end
+    local cfg = GUN.client.EquippedConfig
+    if type(cfg) ~= 'table' then return end
+    for k, v in pairs(recoilSaved) do cfg[k] = v end
+    recoilSaved = {}
+end
+local function setNoRecoil(v)
+    Cfg.noRecoilOn = v
+    CfgSave()
+    if v then pcall(applyNoRecoil) else pcall(restoreNoRecoil) end
+end
+-- ---------- 飞行 ----------
+local flyBV, flyBG, flyConn = nil, nil, nil
+local function stopFly()
+    if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
+    if flyBV then pcall(function() flyBV:Destroy() end) flyBV = nil end
+    if flyBG then pcall(function() flyBG:Destroy() end) flyBG = nil end
+end
+local function startFly()
+    stopFly()
+    if not Cfg.flyOn then return end
+    local hr = myRoot()
+    if not hr then return end
+    pcall(function()
+        flyBV = Instance.new('BodyVelocity')
+        flyBV.Name = 'ZAV3_飞行速度'
+        flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        flyBV.Velocity = Vector3.new(0, 0, 0)
+        flyBV.Parent = hr
+        flyBG = Instance.new('BodyGyro')
+        flyBG.Name = 'ZAV3_飞行朝向'
+        flyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+        flyBG.P = 9e4
+        flyBG.Parent = hr
+        local spd = math.max(5, Cfg.flySpeed or 50)
+        flyConn = Run.Heartbeat:Connect(function()
+            if not Cfg.flyOn then stopFly() return end
+            local c = curChar()
+            local r = c and c:FindFirstChild('HumanoidRootPart')
+            if not (r and flyBV and flyBV.Parent == r) then startFly() return end
+            local cam = workspace.CurrentCamera
+            local cf = cam and cam.CFrame or r.CFrame
+            local fwd = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+            if fwd.Magnitude > 1e-4 then fwd = fwd.Unit end
+            local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+            if right.Magnitude > 1e-4 then right = right.Unit end
+            local move = Vector3.new(0, 0, 0)
+            pcall(function()
+                if UIS:IsKeyDown(Enum.KeyCode.W) then move = move + fwd end
+                if UIS:IsKeyDown(Enum.KeyCode.S) then move = move - fwd end
+                if UIS:IsKeyDown(Enum.KeyCode.D) then move = move + right end
+                if UIS:IsKeyDown(Enum.KeyCode.A) then move = move - right end
+                if UIS:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
+                if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then move = move - Vector3.new(0, 1, 0) end
+            end)
+            if move.Magnitude > 1e-4 then move = move.Unit end
+            pcall(function()
+                flyBV.Velocity = move * spd
+                flyBG.CFrame = cf
+            end)
+        end)
+    end)
+end
+-- ---------- 穿墙 ----------
+local noclipConn, noclipOrig = nil, {}
+local function stopNoclip()
+    if noclipConn then pcall(function() noclipConn:Disconnect() end) noclipConn = nil end
+    pcall(function()
+        for part, v in pairs(noclipOrig) do
+            if part and part.Parent then part.CanCollide = v end
+        end
+    end)
+    noclipOrig = {}
+end
+local function startNoclip()
+    stopNoclip()
+    if not Cfg.noclipOn then return end
+    pcall(function()
+        noclipConn = Run.Stepped:Connect(function()
+            if not Cfg.noclipOn then stopNoclip() return end
+            local c = curChar()
+            if not c then return end
+            for _, d in ipairs(c:GetDescendants()) do
+                if d:IsA('BasePart') then
+                    if noclipOrig[d] == nil then noclipOrig[d] = d.CanCollide end
+                    d.CanCollide = false
+                end
+            end
+        end)
+    end)
+end
+-- ---------- 角色重生：重绑 char + 重新应用飞行/穿墙 ----------
+lp.CharacterAdded:Connect(function(c)
+    char = c
+    task.delay(0.4, function()
+        pcall(function()
+            if Cfg.flyOn then startFly() end
+            if Cfg.noclipOn then startNoclip() end
+        end)
+    end)
+end)
 -- ---------- 自动注入（IY 6.5 源码 6577-6583 行同款 + 第二通道）----------
 local function oneLine()
     if Cfg.autoUrl ~= '' then
@@ -478,13 +576,20 @@ local function oneLine()
     return "loadstring(readfile('" .. MAIN_FILE .. "'))()"
 end
 local function writeAutoExec()
-    if not FS_OK or not Cfg.writeAE then return false end
-    pcall(function()
-        if type(makefolder) == 'function' and type(isfolder) == 'function' then
-            if not isfolder('autoexec') then makefolder('autoexec') end
+    if not FS_OK or not Cfg.writeAE then return 0 end
+    local n = 0
+    for _, p in ipairs(AE_PATHS) do
+        local folder = p:match('^(.+)/[^/]+$')
+        if folder then
+            pcall(function()
+                if type(makefolder) == 'function' and type(isfolder) == 'function' then
+                    if not isfolder(folder) then makefolder(folder) end
+                end
+            end)
         end
-    end)
-    return (pcall(function() writefile(AE_FILE, oneLine() .. '\n') end))
+        if pcall(function() writefile(p, oneLine() .. '\n') end) then n = n + 1 end
+    end
+    return n
 end
 local function keepState()
     if not queueteleport then return '不支持传送队列' end
@@ -499,8 +604,9 @@ local function enqueue()
 end
 local function applyKeep()
     if Cfg.keepAlive then enqueue() else log(TXT.LOG_KEEP_OFF) end
-    writeAutoExec()
+    local n = writeAutoExec()
     setLabel(UI_KeepState, TXT.KEEP_STATE .. keepState())
+    setLabel(UI_AEState, TXT.AE_STATE .. (n > 0 and ('已写入 ' .. tostring(n) .. ' 处') or '未写入'))
 end
 -- ---------- UI 辅助 ----------
 notify = function(s, d)
@@ -604,7 +710,6 @@ local function findHost()
                             end
                         end)
                         if titleLbl then
-                            -- 向上找第一个「像窗口本体」的 Frame：有实际像素宽度
                             local p = titleLbl.Parent
                             while p and p ~= sg do
                                 if p:IsA('Frame') then
@@ -616,7 +721,6 @@ local function findHost()
                                 end
                                 p = p.Parent
                             end
-                            -- 兜底：ScreenGui 下最大的 Frame
                             local best, ba = nil, -1
                             pcall(function()
                                 for _, f in ipairs(sg:GetChildren()) do
@@ -679,7 +783,7 @@ toggleUI = function()
     end
     applyHiddenState()
 end
--- ---------- ★ 右下角四向箭头：直接挂进 winFrame 内部 ----------
+-- ---------- 右下角四向箭头：直接挂进 winFrame 内部 ----------
 local function buildHandle()
     if not winFrame then return end
     pcall(function()
@@ -728,7 +832,6 @@ local function buildHandle()
         end)
     end)
 end
--- 每 1 秒只检查是否被摘除（不再每帧算坐标）
 local function startHandleGuard()
     task.spawn(function()
         while true do
@@ -803,7 +906,7 @@ local function buildFloat()
 end
 -- ---------- 控件 ----------
 local function buildControls()
-    -- ===== 光环栏目 =====
+    -- ===== 光环页 分组1：杀戮光环 =====
     tryAdd('光环总开关', function()
         Box:AddToggle('Enabled', {
             Text = TXT.SW_AURA, Default = Cfg.enabled, Tooltip = TXT.SW_AURA_TIP,
@@ -882,40 +985,52 @@ local function buildControls()
     tryAdd('当前武器状态', function()
         UI_LastLbl = Box:AddLabel(TXT.LAST_NOW .. '检测中')
     end)
-    -- ===== 自动瞄准栏目 =====
-    tryAdd('自动瞄准开关', function()
-        AimBox:AddToggle('AimOn', {
-            Text = TXT.SW_AIM, Default = Cfg.aimOn, Tooltip = TXT.SW_AIM_TIP,
+    -- ===== 光环页 分组2：通用功能 =====
+    tryAdd('飞行开关', function()
+        GenBox:AddToggle('FlyOn', {
+            Text = TXT.SW_FLY, Default = Cfg.flyOn, Tooltip = TXT.SW_FLY_TIP,
             Callback = function(v)
-                Cfg.aimOn = v CfgSave()
-                if not v then aimTarget = nil end
+                Cfg.flyOn = v CfgSave()
+                if v then pcall(startFly) else pcall(stopFly) end
             end,
         })
     end)
-    tryAdd('持续攻击开关', function()
-        AimBox:AddToggle('AimFire', {
-            Text = TXT.SW_AIM_FIRE, Default = Cfg.aimFire, Tooltip = TXT.SW_AIM_FIRE_TIP,
-            Callback = function(v) Cfg.aimFire = v CfgSave() end,
+    addNum(GenBox, 'FlySpeed', {
+        Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 5, Max = 200, Rounding = 0,
+        Tooltip = TXT.FLY_SPEED_TIP,
+    }, 'flySpeed', function() if Cfg.flyOn then pcall(startFly) end end)
+    tryAdd('穿墙开关', function()
+        GenBox:AddToggle('NoclipOn', {
+            Text = TXT.SW_NOCLIP, Default = Cfg.noclipOn, Tooltip = TXT.SW_NOCLIP_TIP,
+            Callback = function(v)
+                Cfg.noclipOn = v CfgSave()
+                if v then pcall(startNoclip) else pcall(stopNoclip) end
+            end,
         })
     end)
-    addNum(AimBox, 'AimInterval', {
-        Text = TXT.AIM_IV, Default = Cfg.aimInterval, Min = 0.08, Max = 2, Rounding = 2,
-        Tooltip = TXT.AIM_IV_TIP,
-    }, 'aimInterval')
-    addNum(AimBox, 'AimRange', {
-        Text = TXT.AIM_RANGE, Default = Cfg.aimRange, Min = 0, Max = 1000, Rounding = 0,
-        Tooltip = TXT.AIM_RANGE_TIP,
-    }, 'aimRange')
-    tryAdd('模拟左键开关', function()
-        AimBox:AddToggle('AimMouse', {
-            Text = TXT.SW_AIM_MOUSE, Default = Cfg.aimMouse, Tooltip = TXT.SW_AIM_MOUSE_TIP,
-            Callback = function(v) Cfg.aimMouse = v CfgSave() end,
+    tryAdd('枪无后坐力开关', function()
+        GenBox:AddToggle('NoRecoilOn', {
+            Text = TXT.SW_NORECOIL, Default = Cfg.noRecoilOn, Tooltip = TXT.SW_NORECOIL_TIP,
+            Callback = function(v) setNoRecoil(v) end,
         })
     end)
-    tryAdd('瞄准说明1', function() AimBox:AddLabel(TXT.AIM_INFO1) end)
-    tryAdd('瞄准说明2', function() AimBox:AddLabel(TXT.AIM_INFO2) end)
-    tryAdd('瞄准状态1', function() UI_AimSt1 = AimStateBox:AddLabel(TXT.AIM_ST1) end)
-    tryAdd('瞄准状态2', function() UI_AimSt2 = AimStateBox:AddLabel(TXT.AIM_ST2) end)
+    tryAdd('通用状态', function() UI_GenSt = GenBox:AddLabel(TXT.GEN_ST) end)
+    tryAdd('通用说明1', function() GenBox:AddLabel(TXT.GEN_INFO1) end)
+    tryAdd('通用说明2', function() GenBox:AddLabel(TXT.GEN_INFO2) end)
+    -- ===== 光环页 分组3：跳波 =====
+    tryAdd('跳波开关', function()
+        WaveBox:AddToggle('WaveOn', {
+            Text = TXT.SW_WAVE, Default = Cfg.waveOn, Tooltip = TXT.SW_WAVE_TIP,
+            Callback = function(v) Cfg.waveOn = v CfgSave() end,
+        })
+    end)
+    addNum(WaveBox, 'WaveInterval', {
+        Text = TXT.WAVE_IV, Default = Cfg.waveInterval, Min = 0.2, Max = 5, Rounding = 2,
+        Tooltip = TXT.WAVE_IV_TIP,
+    }, 'waveInterval')
+    tryAdd('跳波状态', function() UI_WaveSt = WaveBox:AddLabel(TXT.WAVE_ST) end)
+    tryAdd('跳波说明1', function() WaveBox:AddLabel(TXT.WAVE_INFO1) end)
+    tryAdd('跳波说明2', function() WaveBox:AddLabel(TXT.WAVE_INFO2) end)
     -- ===== 设置页左：自动注入 =====
     tryAdd('自动注入开关', function()
         SetBox:AddToggle('KeepAlive', {
@@ -932,6 +1047,9 @@ local function buildControls()
     tryAdd('自动注入状态', function()
         UI_KeepState = SetBox:AddLabel(TXT.KEEP_STATE .. keepState())
     end)
+    tryAdd('入口文件状态', function()
+        UI_AEState = SetBox:AddLabel(TXT.AE_STATE .. '检测中')
+    end)
     tryAdd('网址输入', function()
         SetBox:AddInput('AutoUrl', {
             Text = TXT.URL, Default = Cfg.autoUrl, Numeric = false, Finished = true,
@@ -944,6 +1062,7 @@ local function buildControls()
     tryAdd('注入说明3', function() SetBox:AddLabel(TXT.KEEP_INFO3) end)
     tryAdd('注入说明4', function() SetBox:AddLabel(TXT.KEEP_INFO4) end)
     tryAdd('注入说明5', function() SetBox:AddLabel(TXT.KEEP_INFO5) end)
+    tryAdd('注入说明6', function() SetBox:AddLabel(TXT.KEEP_INFO6) end)
     tryAdd('重新排队', function()
         SetBox:AddButton({
             Text = TXT.KEEP_REQUEUE,
@@ -1054,22 +1173,25 @@ local function buildControls()
                 Cfg.zombieCd, Cfg.hitPerFrame = 0, 4
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
-                Cfg.aimOn, Cfg.aimFire, Cfg.aimInterval = true, true, 0.15
-                Cfg.aimRange, Cfg.aimMouse = 0, false
+                Cfg.flyOn, Cfg.flySpeed = false, 50
+                Cfg.noclipOn, Cfg.noRecoilOn = false, false
+                Cfg.waveOn, Cfg.waveInterval = false, 0.5
                 Cfg.keepAlive, Cfg.writeAE, Cfg.autoUrl = true, true, DEFAULT_URL
                 Cfg.uiScale, Cfg.hideKey, Cfg.hideHandle = 1.0, 'RightAlt', true
                 Cfg.floatOn, Cfg.fx, Cfg.fy = true, 0.02, 0.72
                 Cfg.colors = { bg = {30, 33, 39}, line = {52, 58, 68},
                     text = {198, 246, 132}, accent = {56, 128, 160} }
+                stopFly() stopNoclip() restoreNoRecoil()
                 CfgSave() applyKeep() pcall(applyScale) pcall(applyColors) pcall(boostGun)
                 pcall(function()
                     if Toggles then
                         if Toggles.Enabled then Toggles.Enabled:SetValue(true) end
                         if Toggles.SpeedOn then Toggles.SpeedOn:SetValue(true) end
                         if Toggles.EquipOn then Toggles.EquipOn:SetValue(false) end
-                        if Toggles.AimOn then Toggles.AimOn:SetValue(true) end
-                        if Toggles.AimFire then Toggles.AimFire:SetValue(true) end
-                        if Toggles.AimMouse then Toggles.AimMouse:SetValue(false) end
+                        if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+                        if Toggles.NoclipOn then Toggles.NoclipOn:SetValue(false) end
+                        if Toggles.NoRecoilOn then Toggles.NoRecoilOn:SetValue(false) end
+                        if Toggles.WaveOn then Toggles.WaveOn:SetValue(false) end
                         if Toggles.KeepAlive then Toggles.KeepAlive:SetValue(true) end
                         if Toggles.WriteAE then Toggles.WriteAE:SetValue(true) end
                         if Toggles.FloatOn then Toggles.FloatOn:SetValue(true) end
@@ -1081,8 +1203,8 @@ local function buildControls()
                         if Options.ZombieCd then Options.ZombieCd:SetValue(0) end
                         if Options.HitPerFrame then Options.HitPerFrame:SetValue(4) end
                         if Options.WeaponFireRate then Options.WeaponFireRate:SetValue(0.01) end
-                        if Options.AimInterval then Options.AimInterval:SetValue(0.15) end
-                        if Options.AimRange then Options.AimRange:SetValue(0) end
+                        if Options.FlySpeed then Options.FlySpeed:SetValue(50) end
+                        if Options.WaveInterval then Options.WaveInterval:SetValue(0.5) end
                         if Options.UiScale then Options.UiScale:SetValue('1') end
                     end
                 end)
@@ -1101,9 +1223,9 @@ local function buildControls()
             Func = function()
                 log('诊断', 'GunFire', tostring(GunFire and GunFire:GetFullName() or '缺失'),
                     'GunHit', tostring(GunHit and GunHit:GetFullName() or '缺失'),
+                    'SkipVote', tostring(SkipVote and SkipVote:GetFullName() or '缺失'),
                     '枪配置', tostring(GUN.client ~= nil), '当前枪', tostring(curToolName()),
-                    '内部名', curInternal(), '队列', tostring(queueteleport ~= nil),
-                    '入口', oneLine())
+                    '队列', tostring(queueteleport ~= nil), '入口', oneLine())
                 notify(TXT.DIAG_LINE, 4)
             end,
         })
@@ -1113,8 +1235,8 @@ local function buildControls()
 end
 -- ---------- hook（只学游戏自己发的包）----------
 local function installHook()
-    if genv.__zHookedV11 then return end
-    genv.__zHookedV11 = true
+    if genv.__zHookedV12 then return end
+    genv.__zHookedV12 = true
     pcall(function()
         local ncc = newcclosure or (syn and syn.newcclosure) or function(f) return f end
         local ro = setreadonly or (syn and syn.set_readonly) or function() end
@@ -1183,60 +1305,16 @@ local function doFireOnce()
     end)
     genv.__zSelf = false
 end
-local function doMouseFire()
-    pcall(function()
-        if type(mouse1press) == 'function' and type(mouse1release) == 'function' then
-            mouse1press()
-            task.delay(0.04, function() pcall(mouse1release) end)
-        else
-            local vu = game:FindService('VirtualUser')
-            if vu then
-                vu:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-                task.delay(0.04, function()
-                    pcall(function() vu:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame) end)
-                end)
-            end
-        end
-    end)
-end
 local function startLoops()
     local cd, queue, qHead, acc = {}, {}, 1, 0
-    local hacc, uacc, lastClean, lastHit = 0, 0, tick(), 0
+    local uacc, lastClean, lastHit = 0, tick(), 0
     Run.Heartbeat:Connect(function(dt)
-        -- ① 隐藏状态自愈
         uacc = uacc + dt
         if uacc >= 0.25 then
             uacc = 0
             if uiHidden then pcall(applyHiddenState) end
         end
-        -- ② 自动瞄准：转向最近僵尸（只改朝向，Position 完全不动）
-        hacc = hacc + dt
-        if hacc >= 0.08 then
-            hacc = 0
-            if Cfg.aimOn then
-                local t = nearestZombie()
-                aimTarget = t
-                if t then
-                    local hr = myRoot()
-                    if hr then
-                        pcall(function()
-                            local p = hr.Position
-                            local flat = Vector3.new(t.X, p.Y, t.Z)
-                            if (flat - p).Magnitude > 1e-4 then
-                                hr.CFrame = CFrame.lookAt(p, flat)
-                            end
-                        end)
-                    end
-                end
-                pcall(function()
-                    setLabel(UI_AimSt1, '目标：' .. (t and '已锁定' or '无'))
-                    setLabel(UI_AimSt2, '朝向：' .. (t and '指向最近僵尸' or '跟随相机'))
-                end)
-            else
-                aimTarget = nil
-            end
-        end
-        -- ③ 杀戮光环（v8 真链路 + 范围 / 冷却 / 独立间隔）
+        -- ★ 杀戮光环（v8 真链路 + 范围 / 冷却 / 独立间隔）
         if not Cfg.enabled then return end
         maybeAutoLearn()
         acc = acc + dt
@@ -1249,7 +1327,6 @@ local function startLoops()
             if not GunHit then GunHit = findRemote('GunRemotes', 'GunHit') end
             local hr = myRoot()
             if not (dir and hr and (GunFire or GunHit)) then return end
-            -- ★ 每批只发 1 发合法开火，方向用统一 fireDir
             if GunFire then doFireOnce() end
             local now = tick()
             for _, z in ipairs(dir:GetChildren()) do
@@ -1292,11 +1369,16 @@ local function startLoops()
                     .. '　目录：' .. (dir and '已连接' or '等待'))
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit))
+                setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '开' or '关')
+                    .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
+                    .. '　无后坐：' .. (Cfg.noRecoilOn and '开' or '关'))
+                setLabel(UI_WaveSt, '跳波：' .. (Cfg.waveOn and '开' or '关')
+                    .. '　间隔：' .. tostring(Cfg.waveInterval))
             end)
             lastHit = 0
         end
     end)
-    -- ④ 武器速度：每秒重试接管；只在 speedOn 时归零+改写（关掉完全不碰）
+    -- 武器速度：每秒重试接管；只在 speedOn 时归零+改写
     task.spawn(function()
         while true do
             task.wait(1)
@@ -1315,18 +1397,22 @@ local function startLoops()
                     end
                 end)
             end
+            if Cfg.noRecoilOn then pcall(applyNoRecoil) end
         end
     end)
-    -- ⑤ 持续攻击：没有僵尸也照常按间隔开火
+    -- ★ 跳波：开启时按间隔重复 SkipVote:FireServer(true)
     task.spawn(function()
         while true do
-            local w = math.max(0.08, Cfg.aimInterval or 0.15)
-            task.wait(w)
-            if not Cfg.aimFire then continue end
-            if Cfg.aimMouse then doMouseFire() else doFireOnce() end
+            task.wait(math.max(0.2, Cfg.waveInterval or 0.5))
+            if not Cfg.waveOn then continue end
+            if not SkipVote then SkipVote = findRemote('WaveRemotes', 'SkipVote') end
+            if not SkipVote then continue end
+            genv.__zSelf = true
+            pcall(function() SkipVote:FireServer(true) end)
+            genv.__zSelf = false
         end
     end)
-    -- ⑥ 自动装备最后一个武器（每 1 秒）
+    -- 自动装备最后一个武器（每 1 秒）
     task.spawn(function()
         while true do
             task.wait(1)
@@ -1340,14 +1426,12 @@ local function startLoops()
                         local cur = c:FindFirstChildOfClass('Tool')
                         if cur ~= t then hum:EquipTool(t) end
                     end)
-                    pcall(function()
-                        setLabel(UI_LastLbl, TXT.LAST_NOW .. tostring(t.Name))
-                    end)
+                    pcall(function() setLabel(UI_LastLbl, TXT.LAST_NOW .. tostring(t.Name)) end)
                 end
             end
         end
     end)
-    -- ⑦ 一次性把旧版「全部挂角色」的其余工具放回背包
+    -- 一次性把旧版「全部挂角色」的其余工具放回背包
     task.spawn(function()
         task.wait(2)
         if not Cfg.equipOn then return end
@@ -1412,12 +1496,12 @@ steps[3] = function()
     })
     Tabs = {
         Main = Window:AddTab(TXT.TAB_MAIN),
-        Aim = Window:AddTab(TXT.TAB_AIM),
         Settings = Window:AddTab(TXT.TAB_SET),
     }
+    -- ★ 都在光环栏目里：杀戮光环 / 通用功能 / 跳波
     Box = Tabs.Main:AddLeftGroupbox(TXT.GBOX_AURA)
-    AimBox = Tabs.Aim:AddLeftGroupbox(TXT.GBOX_AIM)
-    AimStateBox = Tabs.Aim:AddRightGroupbox(TXT.GBOX_AIM_STATE)
+    GenBox = Tabs.Main:AddLeftGroupbox(TXT.GBOX_GEN)
+    WaveBox = Tabs.Main:AddRightGroupbox(TXT.GBOX_WAVE)
     SetBox = Tabs.Settings:AddLeftGroupbox(TXT.GBOX_SET)
     UiBox = Tabs.Settings:AddRightGroupbox(TXT.GBOX_UI)
     log(TXT.WIN_OK)
@@ -1461,6 +1545,11 @@ steps[6] = function()
     refreshGunLabel()
     startLoops()
     applyKeep()
+    pcall(function()
+        if Cfg.flyOn then startFly() end
+        if Cfg.noclipOn then startNoclip() end
+        if Cfg.noRecoilOn then applyNoRecoil() end
+    end)
     pcall(function()
         lp.OnTeleport:Connect(function(state)
             if Cfg.keepAlive and not teleportCheck and queueteleport then
