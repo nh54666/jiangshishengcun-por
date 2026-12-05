@@ -1,16 +1,26 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v12
+--  杀戮光环 V3  ·  带UI完整版 v13
 --  ★ 本轮改动
---    1. 删掉「自动瞄准」整个栏目与全部逻辑（Tab / 分组 / 配置 / fireDir
---       里的目标锁定分支 / 持续攻击循环 / 最近僵尸扫描 / 模拟左键）。
---       开火方向回到 v8 原样：恒取相机朝向的 XZ 单位向量。
---    2. 在【光环】栏目里新建两个分组（不是新 Tab）：
---       「通用功能」= 飞行 / 穿墙 / 枪无后坐力
---       「跳波」= 开启时重复 WaveRemotes.SkipVote:FireServer(true)
---    3. 自动注入补强：入口一行写到 4 个常见自动执行路径，保留
---       OnTeleport 队列（服务器内换服已验证可用）+ 一键复制剪贴板。
+--    1. 飞行改成「自动朝当前面向方向持续飞」：去掉 WASD / 空格 / 左Shift
+--       的全部按键依赖，手机转视角即可改变方向；俯仰也跟随（Y 限 ±0.6）。
+--       另加「反向飞行」开关，默认关 = 正前方，开 = 字面反方向。
+--    2. 修「换服/重进后不显示 UI」的三个自身 bug：
+--       a) 防重复标记 ZAV3_LOADED 在文件最开头就置 true，而 UI 是 3 秒后
+--          才建；期间库拉取失败 / 执行器重复跑入口，都会被直接 return，
+--          永远不会自愈。改成只有窗口真正建好才置 ZAV3_READY。
+--       b) 界面库 HttpGet 只拉一次，失败就整段静默放弃（全静默下连提示
+--          都没有）。改成最多 6 次重试，失败原因显示在屏幕浮层上，
+--          不写任何 print / warn。
+--       c) 加 UI watchdog：Linoria 的 ScreenGui 被摘除/禁用时自动挂回。
+--    3. 自动注入补强：
+--       - 队列 payload 自带 6 次重试 + 长度校验（过滤 404 页面），
+--         换服后网络未就绪也不会一次失败就死。
+--       - 去掉 teleportCheck 永久置位（同一实例第二次传送不再排队），
+--         改成 2 秒冷却，每次传送都重新排。
+--       - 入口写 4 个常见路径 + 1 个本地备用入口；剪贴板仍给简单一行。
 --       ★ 退出到 Roblox 主界面再进 = 新客户端进程，队列与 getgenv 全灭，
 --       任何 Luau 都跨不过去；唯一通路是执行器 AutoExecute 列表里放那一行。
+--       手动执行那一行若能出 UI，就说明网址正常，剩下全是执行器配置。
 --  ★ 保留：v8 真链路核心、蓝色 Linoria 原版格式、3 秒渐进加载、全静默
 --    （print/warn 0 处）、中文文案前置 TXT、零空行、范围/冷却/两个独立值、
 --    每帧上限100、自动装备最后一把、武器速度强制接管+关时还原、
@@ -54,8 +64,10 @@ local TXT = {
     LAST_OVERRIDE_TIP = '填了强制装备这把；留空自动取最后一个',
     LAST_NOW = '当前武器：',
     -- 通用功能
-    SW_FLY = '飞行',
-    SW_FLY_TIP = 'BodyVelocity+BodyGyro，WASD 移动 / 空格上升 / 左Shift 下降',
+    SW_FLY = '飞行(自动朝面向方向)',
+    SW_FLY_TIP = '开启后自动朝当前相机/角色面向方向持续飞，不需要任何按键，手机可用',
+    SW_FLY_REV = '反向飞行',
+    SW_FLY_REV_TIP = '默认关=朝正前方；开启后朝面向的反方向飞',
     FLY_SPEED = '飞行速度',
     FLY_SPEED_TIP = '默认 50，别调太大以免穿图',
     SW_NOCLIP = '穿墙',
@@ -63,7 +75,7 @@ local TXT = {
     SW_NORECOIL = '枪无后坐力',
     SW_NORECOIL_TIP = '把 EquippedConfig 里 recoil/kick/punch/sway 类数值置 0，关闭时还原',
     GEN_ST = '通用功能：待命',
-    GEN_INFO1 = '飞行与穿墙可同时开；关掉后自动清理并还原',
+    GEN_INFO1 = '飞行全自动：无 WASD / 空格 / Shift，转视角即改方向，手机可用',
     GEN_INFO2 = '角色重生会自动重新应用已开启的开关',
     -- 跳波
     SW_WAVE = '跳波(重复投票跳过)',
@@ -84,11 +96,11 @@ local TXT = {
     AE_STATE = '入口文件：',
     KEEP_REQUEUE = '立即重新排队',
     AE_COPY = '复制入口到剪贴板',
-    KEEP_INFO1 = '服务器内换服：已验证可用（OnTeleport 队列，保留不动）',
+    KEEP_INFO1 = '服务器内换服：每次传送重新排队，payload 自带 6 次重试',
     KEEP_INFO2 = '退出到 Roblox 主界面再进 = 新客户端进程，旧队列全灭，脚本层无解',
     KEEP_INFO3 = '必须把【这一行】放进执行器自动执行列表（和 luarmor 那行同一位置）',
     KEEP_INFO4 = 'luarmor 下载的是缓存文件不是 autoexec，但那行仍靠执行器重跑',
-    KEEP_INFO5 = '若 luarmor 那行退出重进也不自动，就是执行器没开自动执行，脚本到此为止',
+    KEEP_INFO5 = '自检：手动执行那一行若能出UI=网址正常，剩下全是执行器配置',
     KEEP_INFO6 = '请先把本文件上传覆盖你 Git 仓库的 jssc.lua 路径',
     -- 界面
     SCALE = '界面缩放(0.6~1.6)',
@@ -137,6 +149,10 @@ local TXT = {
     LOG_QUEUED = '自动注入：已排队（一行固定网址，换服/传送生效）',
     LOG_NO_QTP = '传送队列 API 不可用（执行器不支持 queue_on_teleport）',
     LOG_KEEP_OFF = '自动注入：已关闭',
+    LIB_RETRY = '界面库拉取失败，正在重试',
+    LIB_GIVEUP = '界面库拉取失败：请检查网络后重新执行入口那一行',
+    UI_GONE = '界面被移除，正在重新挂载',
+    UI_MANUAL = '加载未完成：请手动重新执行入口那一行',
 }
 -- ---------- 常量 ----------
 local DEFAULT_URL = 'https://raw.githubusercontent.com/nh54666/jiangshishengcun-por/refs/heads/main/jssc.lua'
@@ -150,9 +166,10 @@ local AE_PATHS = {
     'AutoExecute/ZAV3_AutoExec.lua',
     'ZAV3_AutoExec.lua',
 }
+local LOCAL_AE = 'autoexec/ZAV3_Local.lua'
 local STEP_WAIT = 0.5
 local BOOST_KEYS = {'Damage','FireRate','BulletSpeed','MaxRange','BlastPower','PelletCount','SpreadAngle','Penetration','SoundCooldown','TracerWidth'}
-local RECOIL_WORDS = {'recoil','kick','punch','sway','bob','shake','spreadangle'}
+local RECOIL_WORDS = {'recoil','kick','punch','sway','bob','shake'}
 -- ---------- 全静默日志：无 print / warn 调用，只写内存表 ----------
 local genv = (type(getgenv) == 'function') and getgenv() or _G
 genv.ZAV3_LOG = {}
@@ -171,8 +188,14 @@ local Run = game:GetService('RunService')
 local Http = game:GetService('HttpService')
 local lp = Players.LocalPlayer
 -- ---------- 防重复加载 + 传送队列别名（IY 同款）----------
-if genv.ZAV3_LOADED and genv.ZAV3_JOBID == game.JobId then return end
-genv.ZAV3_LOADED = true
+local zNow = tick()
+if genv.ZAV3_READY and genv.ZAV3_JOBID == game.JobId then return end
+-- 同服多入口并发时只让第一个跑；15 秒后锁过期，失败仍能重新执行入口重试
+if genv.ZAV3_BUILD_JOB == game.JobId and (zNow - (genv.ZAV3_BUILD_T or 0)) < 15 then return end
+genv.ZAV3_BUILD_JOB = game.JobId
+genv.ZAV3_BUILD_T = zNow
+genv.ZAV3_LOADED = false
+genv.ZAV3_READY = false
 genv.ZAV3_JOBID = game.JobId
 local queueteleport = (type(queue_on_teleport) == 'function' and queue_on_teleport)
     or (syn and type(syn.queue_on_teleport) == 'function' and syn.queue_on_teleport)
@@ -192,6 +215,7 @@ local Cfg = {
     lastWeapon = '',
     flyOn = false,
     flySpeed = 50,
+    flyReverse = false,
     noclipOn = false,
     noRecoilOn = false,
     waveOn = false,
@@ -252,9 +276,9 @@ local function CfgSave()
 end
 loadOne(CFG_FILE, Cfg, true)
 loadOne(COLOR_FILE, Cfg, false)
-if (Cfg.cfgVer or 0) < 12 then
-    Cfg.cfgVer = 12
-    Cfg.autoUrl = DEFAULT_URL
+if (Cfg.cfgVer or 0) < 13 then
+    Cfg.cfgVer = 13
+    if Cfg.autoUrl == '' then Cfg.autoUrl = DEFAULT_URL end
 end
 CfgSave()
 local function rgb(t)
@@ -509,22 +533,14 @@ local function startFly()
             if not (r and flyBV and flyBV.Parent == r) then startFly() return end
             local cam = workspace.CurrentCamera
             local cf = cam and cam.CFrame or r.CFrame
-            local fwd = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
-            if fwd.Magnitude > 1e-4 then fwd = fwd.Unit end
-            local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
-            if right.Magnitude > 1e-4 then right = right.Unit end
-            local move = Vector3.new(0, 0, 0)
+            -- ★ 自动朝当前面向方向：含俯仰（Y 限 ±0.6 防止直冲天空/地底），
+            --   完全不依赖 WASD / 空格 / Shift，手机转视角即可改方向。
+            local lv = cf.LookVector
+            local dirV = Vector3.new(lv.X, math.max(-0.6, math.min(0.6, lv.Y)), lv.Z)
+            if dirV.Magnitude > 1e-4 then dirV = dirV.Unit end
+            if Cfg.flyReverse then dirV = -dirV end
             pcall(function()
-                if UIS:IsKeyDown(Enum.KeyCode.W) then move = move + fwd end
-                if UIS:IsKeyDown(Enum.KeyCode.S) then move = move - fwd end
-                if UIS:IsKeyDown(Enum.KeyCode.D) then move = move + right end
-                if UIS:IsKeyDown(Enum.KeyCode.A) then move = move - right end
-                if UIS:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
-                if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then move = move - Vector3.new(0, 1, 0) end
-            end)
-            if move.Magnitude > 1e-4 then move = move.Unit end
-            pcall(function()
-                flyBV.Velocity = move * spd
+                flyBV.Velocity = dirV * spd
                 flyBG.CFrame = cf
             end)
         end)
@@ -569,11 +585,23 @@ lp.CharacterAdded:Connect(function(c)
     end)
 end)
 -- ---------- 自动注入（IY 6.5 源码 6577-6583 行同款 + 第二通道）----------
+-- 简单一行：给剪贴板 / 执行器自动执行列表用，人能看懂
 local function oneLine()
     if Cfg.autoUrl ~= '' then
         return "loadstring(game:HttpGet('" .. Cfg.autoUrl .. "'))()"
     end
     return "loadstring(readfile('" .. MAIN_FILE .. "'))()"
+end
+-- ★ 带重试的队列/入口 payload：换服后网络没就绪也不会一次失败就死；
+--   #r>1000 用来过滤 404 页面（拉到 HTML 时 loadstring 会编译出垃圾）。
+local function autoPayload()
+    if Cfg.autoUrl ~= '' then
+        return "local u='" .. Cfg.autoUrl .. "';for i=1,6 do local o,r=pcall(function() return game:HttpGet(u) end);if o and type(r)=='string' and #r>1000 then local f=loadstring(r);if f then pcall(f);return end end;wait(1) end"
+    end
+    return "for i=1,6 do local o,r=pcall(function() return readfile('" .. MAIN_FILE .. "') end);if o and type(r)=='string' and #r>1000 then local f=loadstring(r);if f then pcall(f);return end end;wait(1) end"
+end
+local function localPayload()
+    return "for i=1,6 do local o,r=pcall(function() return readfile('" .. MAIN_FILE .. "') end);if o and type(r)=='string' and #r>1000 then local f=loadstring(r);if f then pcall(f);return end end;wait(1) end"
 end
 local function writeAutoExec()
     if not FS_OK or not Cfg.writeAE then return 0 end
@@ -587,18 +615,24 @@ local function writeAutoExec()
                 end
             end)
         end
-        if pcall(function() writefile(p, oneLine() .. '\n') end) then n = n + 1 end
+        if pcall(function() writefile(p, autoPayload() .. '\n') end) then n = n + 1 end
     end
+    -- 本地备用入口：即使 GitHub 没上传 / 网址 404，也能靠工作目录里的主脚本起来
+    pcall(function()
+        if type(makefolder) == 'function' and type(isfolder) == 'function' then
+            if not isfolder('autoexec') then makefolder('autoexec') end
+        end
+    end)
+    if pcall(function() writefile(LOCAL_AE, localPayload() .. '\n') end) then n = n + 1 end
     return n
 end
 local function keepState()
     if not queueteleport then return '不支持传送队列' end
     return Cfg.keepAlive and '已开启（换服可用）' or '已关闭'
 end
-local teleportCheck = false
 local function enqueue()
     if not queueteleport then return false end
-    local ok = pcall(function() queueteleport(oneLine()) end)
+    local ok = pcall(function() queueteleport(autoPayload()) end)
     log(TXT.LOG_QUEUED, oneLine())
     return ok
 end
@@ -848,6 +882,29 @@ local function startHandleGuard()
         end
     end)
 end
+-- ---------- UI watchdog：Linoria 的 ScreenGui 被清/禁用时自动挂回 ----------
+local function startUIWatchdog()
+    task.spawn(function()
+        while true do
+            task.wait(1)
+            if genv.ZAV3_READY and libScreen and HOST then
+                pcall(function()
+                    if libScreen.Parent ~= HOST then
+                        local ok = pcall(function() libScreen.Parent = HOST end)
+                        if not ok then
+                            -- 已被 Destroy，Parent 锁死：清标记让下次执行入口能重建
+                            genv.ZAV3_READY = false
+                            return
+                        end
+                    end
+                    if not uiHidden and libScreen.Enabled == false then
+                        libScreen.Enabled = true
+                    end
+                end)
+            end
+        end
+    end)
+end
 -- ---------- 手机快捷按钮（文字「攻击」，固定 46x46，永不隐藏）----------
 local function buildFloat()
     if not HOST then return end
@@ -999,6 +1056,15 @@ local function buildControls()
         Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 5, Max = 200, Rounding = 0,
         Tooltip = TXT.FLY_SPEED_TIP,
     }, 'flySpeed', function() if Cfg.flyOn then pcall(startFly) end end)
+    tryAdd('反向飞行开关', function()
+        GenBox:AddToggle('FlyReverse', {
+            Text = TXT.SW_FLY_REV, Default = Cfg.flyReverse, Tooltip = TXT.SW_FLY_REV_TIP,
+            Callback = function(v)
+                Cfg.flyReverse = v CfgSave()
+                if Cfg.flyOn then pcall(startFly) end
+            end,
+        })
+    end)
     tryAdd('穿墙开关', function()
         GenBox:AddToggle('NoclipOn', {
             Text = TXT.SW_NOCLIP, Default = Cfg.noclipOn, Tooltip = TXT.SW_NOCLIP_TIP,
@@ -1067,7 +1133,7 @@ local function buildControls()
         SetBox:AddButton({
             Text = TXT.KEEP_REQUEUE,
             Func = function()
-                teleportCheck = false
+                genv.__zLastQueue = 0
                 applyKeep()
                 notify(TXT.NOTIFY_KEEP .. ' ' .. keepState(), 3)
             end,
@@ -1173,7 +1239,7 @@ local function buildControls()
                 Cfg.zombieCd, Cfg.hitPerFrame = 0, 4
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
-                Cfg.flyOn, Cfg.flySpeed = false, 50
+                Cfg.flyOn, Cfg.flySpeed, Cfg.flyReverse = false, 50, false
                 Cfg.noclipOn, Cfg.noRecoilOn = false, false
                 Cfg.waveOn, Cfg.waveInterval = false, 0.5
                 Cfg.keepAlive, Cfg.writeAE, Cfg.autoUrl = true, true, DEFAULT_URL
@@ -1189,6 +1255,7 @@ local function buildControls()
                         if Toggles.SpeedOn then Toggles.SpeedOn:SetValue(true) end
                         if Toggles.EquipOn then Toggles.EquipOn:SetValue(false) end
                         if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+                        if Toggles.FlyReverse then Toggles.FlyReverse:SetValue(false) end
                         if Toggles.NoclipOn then Toggles.NoclipOn:SetValue(false) end
                         if Toggles.NoRecoilOn then Toggles.NoRecoilOn:SetValue(false) end
                         if Toggles.WaveOn then Toggles.WaveOn:SetValue(false) end
@@ -1235,8 +1302,8 @@ local function buildControls()
 end
 -- ---------- hook（只学游戏自己发的包）----------
 local function installHook()
-    if genv.__zHookedV12 then return end
-    genv.__zHookedV12 = true
+    if genv.__zHookedJob == game.JobId then return end
+    genv.__zHookedJob = game.JobId
     pcall(function()
         local ncc = newcclosure or (syn and syn.newcclosure) or function(f) return f end
         local ro = setreadonly or (syn and syn.set_readonly) or function() end
@@ -1369,7 +1436,7 @@ local function startLoops()
                     .. '　目录：' .. (dir and '已连接' or '等待'))
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit))
-                setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '开' or '关')
+                setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and (Cfg.flyReverse and '反向' or '正向') or '关')
                     .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
                     .. '　无后坐：' .. (Cfg.noRecoilOn and '开' or '关'))
                 setLabel(UI_WaveSt, '跳波：' .. (Cfg.waveOn and '开' or '关')
@@ -1470,19 +1537,29 @@ steps[1] = function()
     splashShow(1, 6)
 end
 steps[2] = function()
-    splashShow(2, 6)
     local repo = 'https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/'
-    local okLib, lib = pcall(function()
-        return loadstring(game:HttpGet(repo .. 'Library.lua'))()
-    end)
-    if not okLib or type(lib) ~= 'table' then
-        log(TXT.LIB_FAIL, lib)
-        return
+    for attempt = 1, 6 do
+        splashShow(2, 6)
+        local okLib, lib = pcall(function()
+            return loadstring(game:HttpGet(repo .. 'Library.lua'))()
+        end)
+        if okLib and type(lib) == 'table' then
+            Library = lib
+            pcall(function() ThemeManager = loadstring(game:HttpGet(repo .. 'addons/ThemeManager.lua'))() end)
+            pcall(function() SaveManager = loadstring(game:HttpGet(repo .. 'addons/SaveManager.lua'))() end)
+            log(TXT.LIB_OK)
+            return
+        end
+        -- ★ 屏幕文字，不是 print / warn；全静默下也能看见失败原因
+        pcall(function()
+            if splashLbl then splashLbl.Text = TXT.LIB_RETRY .. ' ' .. tostring(attempt) .. '/6' end
+        end)
+        log(TXT.LIB_FAIL, lib, '次数', attempt)
+        task.wait(1.2)
     end
-    Library = lib
-    pcall(function() ThemeManager = loadstring(game:HttpGet(repo .. 'addons/ThemeManager.lua'))() end)
-    pcall(function() SaveManager = loadstring(game:HttpGet(repo .. 'addons/SaveManager.lua'))() end)
-    log(TXT.LIB_OK)
+    pcall(function()
+        if splashLbl then splashLbl.Text = TXT.LIB_GIVEUP end
+    end)
 end
 steps[3] = function()
     splashShow(3, 6)
@@ -1504,6 +1581,8 @@ steps[3] = function()
     WaveBox = Tabs.Main:AddRightGroupbox(TXT.GBOX_WAVE)
     SetBox = Tabs.Settings:AddLeftGroupbox(TXT.GBOX_SET)
     UiBox = Tabs.Settings:AddRightGroupbox(TXT.GBOX_UI)
+    -- ★ 只有窗口真的建出来，才允许后面的入口执行被防重挡掉
+    genv.ZAV3_READY = true
     log(TXT.WIN_OK)
 end
 steps[4] = function()
@@ -1527,6 +1606,7 @@ steps[5] = function()
     pcall(applyScale)
     buildHandle()
     startHandleGuard()
+    startUIWatchdog()
     buildFloat()
     pcall(applyColors)
     pcall(applyHiddenState)
@@ -1534,6 +1614,12 @@ steps[5] = function()
     log('宿主定位完成', tostring(HOST and HOST.Name or '未知'), tostring(winFrame ~= nil))
 end
 steps[6] = function()
+    if not Library then
+        pcall(function()
+            if splashLbl then splashLbl.Text = TXT.UI_MANUAL end
+        end)
+        return
+    end
     splashShow(6, 6)
     installHook()
     pcall(function()
@@ -1552,10 +1638,11 @@ steps[6] = function()
     end)
     pcall(function()
         lp.OnTeleport:Connect(function(state)
-            if Cfg.keepAlive and not teleportCheck and queueteleport then
-                teleportCheck = true
-                enqueue()
-            end
+            if not Cfg.keepAlive or not queueteleport then return end
+            local now = tick()
+            if now - (genv.__zLastQueue or 0) < 2 then return end
+            genv.__zLastQueue = now
+            enqueue()
         end)
     end)
     pcall(function()
