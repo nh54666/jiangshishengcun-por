@@ -1,25 +1,29 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v14
---  ★ 本轮改动
---    1. 飞行改回【移动键驱动】：v13 理解错成「自动一直朝面向飞」，这里
---       改成按 WASD / 手机虚拟摇杆才飞、松开悬停。用 Humanoid.MoveDirection
---       统一键盘与摇杆输入（手机摇杆映射的就是它），并保留 WASD 键盘兜底。
---       仍然【没有空格 / 左Shift】，手机可用；「反向飞行」开关保留。
---    2. 主UI 光环栏目内新增分组「自动」：
---       自动按 E / R / Q / F、自动升级血量 C、自动升级 V，共 6 个动作；
---       每个动作独立开关 + 独立键位映射（点录制后按任意键即绑定并存盘），
---       统一按间隔触发。模拟按键优先 VirtualInputManager，失败退 keypress。
---    3. 修「自动加载没了」：查到仓库里已是 v13（不是没上传）。真因是
---       v13 把队列/入口 payload 换成了带循环的长字符串，部分执行器的
---       queue_on_teleport / autoexec 对长 payload 会截断或转义失败，
---       换服后执行的是半截代码 -> 什么都没有。本版回归 Infinite Yield
---       6.5 原样的【一行短 loadstring(HttpGet)】，重试逻辑全部放回主脚本
---       内部（本来就有 6 次 HttpGet 重试 + UI watchdog）。另加：
---       - 一键自检网址字节数（404 页面一眼可见）
---       - 每 5 秒守护入口文件被删就重写
---       - 队列多签名尝试（兼容不同执行器参数个数）
---       ★ 退出到 Roblox 主界面再进 = 新客户端进程，队列与 getgenv 全灭，
---       任何 Luau 都跨不过去；唯一通路是执行器 AutoExecute 列表里放那一行。
+--  杀戮光环 V3  ·  带UI完整版 v15
+--  ★ 本轮只改飞行，【光环主循环一字未动】
+--    （GunFire:FireServer 1 处 / GunHit:FireServer 1 处 / 分帧 / 第一参
+--     Tool.Name / 第三参僵尸位置 / 范围 / 冷却 / 每帧上限100 全部保持 v8 原样）
+--  ★ v14 飞行确实是改坏了，认：
+--    v14 用 BodyVelocity(MaxForce 1e5) 每帧覆盖 HumanoidRootPart.Velocity，
+--    既没禁用 Humanoid 物理状态、关闭时也没恢复状态。这和你另注入的那份
+--    Fly GUI V3（TranslateBy + 禁用状态 + PlatformStand）是两套物理控制器，
+--    同开时一个改 Velocity、一个改 CFrame，服务端复制位置在两帧间来回跳
+--    -> 别人视角定住。这不是光环坏了，是飞行叠加。
+--  ★ v15 照你给的 Fly GUI V3 机制重写（不建独立GUI、不弹通知、全静默）：
+--    那份脚本里 ctrl 恒为 0，两个 BodyGyro/BodyVelocity 的 while 分支其实
+--    不驱动移动；真正生效的是
+--      for i=1,speeds do spawn(Heartbeat -> chr:TranslateBy(hum.MoveDirection))
+--    所以只搬【TranslateBy(并发数=speeds) + 禁用16个Humanoid状态 +
+--    ChangeState(Swimming) + PlatformStand + Animate.Disabled + 动画停速】，
+--    不搬空转的 while，也不再用 BodyVelocity 覆盖速度。
+--    MoveDirection 本来就汇总键盘WASD与手机摇杆，手机可用；无空格/Shift。
+--    上/下按钮映射成两个可点开关（持续上升/下降），手机能点。
+--    关闭时完整还原：16状态全开 + RunningNoPhysics + PlatformStand=false +
+--    Animate 恢复 + 动画 AdjustSpeed(1) + 销毁角色下所有 BodyMover。
+--    另加「清理残留飞行并恢复角色」按钮，一键解决残留导致的定住。
+--  ★ 保留 v14 全部：光环页「自动」分组(E/R/Q/F/C/V 开关+键位录制)、
+--    跳波、穿墙、枪无后坐力、自动加载回归一行短 payload + 网址自检 +
+--    入口守护、蓝色 Linoria 原版格式、3秒渐进加载、零空行、全文零print。
 --  ★ 保留：v8 真链路核心、蓝色 Linoria 原版格式、3 秒渐进加载、全静默
 --    （print/warn 0 处）、中文文案前置 TXT、零空行、范围/冷却/两个独立值、
 --    每帧上限100、自动装备最后一把、武器速度强制接管+关时还原、
@@ -64,19 +68,27 @@ local TXT = {
     LAST_OVERRIDE_TIP = '填了强制装备这把；留空自动取最后一个',
     LAST_NOW = '当前武器：',
     -- 通用功能
-    SW_FLY = '飞行(移动键驱动)',
-    SW_FLY_TIP = '按 WASD / 手机摇杆才飞，松开悬停；无空格与Shift，手机可用',
+    SW_FLY = '飞行(移动键/摇杆驱动)',
+    SW_FLY_TIP = '照 Fly GUI V3：TranslateBy(MoveDirection)，按移动键/摇杆才动，松开悬停；无空格与Shift',
     SW_FLY_REV = '反向飞行',
-    SW_FLY_REV_TIP = '默认关=按W朝面向方向；开启后按W朝反方向',
-    FLY_SPEED = '飞行速度',
-    FLY_SPEED_TIP = '默认 50，别调太大以免穿图',
+    SW_FLY_REV_TIP = '默认关=按移动方向飞；开启后取反方向',
+    FLY_SPEED = '飞行速度(并发数)',
+    FLY_SPEED_TIP = '对应原脚本 +/- 按钮：1~20，越大越快；默认 1',
+    SW_FLY_UP = '持续上升',
+    SW_FLY_UP_TIP = '手机可点：开启后每帧上移 1 stud，再点关闭（替代原脚本「上」按钮）',
+    SW_FLY_DOWN = '持续下降',
+    SW_FLY_DOWN_TIP = '手机可点：开启后每帧下移 1 stud，再点关闭（替代原脚本「下」按钮）',
+    FLY_CLEAN = '清理残留飞行并恢复角色',
+    FLY_CLEAN_TIP = '销毁角色下所有 BodyVelocity/BodyGyro、恢复全部 Humanoid 状态，解决别人视角定住',
+    FLY_CLEAN_OK = '已清理残留飞行体并恢复角色',
+    FLY_CONFLICT = '警告：检测到其他飞行控制器，请二选一，别同时开两套',
     SW_NOCLIP = '穿墙',
     SW_NOCLIP_TIP = '每帧把角色所有部件 CanCollide 关掉，关闭时逐件还原',
     SW_NORECOIL = '枪无后坐力',
     SW_NORECOIL_TIP = '把 EquippedConfig 里 recoil/kick/punch/sway 类数值置 0，关闭时还原',
     GEN_ST = '通用功能：待命',
-    GEN_INFO1 = '飞行由移动键/摇杆驱动，不按不动；无空格与Shift',
-    GEN_INFO2 = '角色重生会自动重新应用已开启的开关',
+    GEN_INFO1 = '飞行 = TranslateBy(MoveDirection)，移动键/摇杆驱动，不按不动',
+    GEN_INFO2 = '★ 不要同时注入另一份独立飞行GUI，两套物理控制器会导致角色定住',
     -- 自动分组
     AUTO_MASTER = '自动按键总开关',
     AUTO_MASTER_TIP = '开启后按间隔依次触发下面已勾选的动作',
@@ -240,8 +252,10 @@ local Cfg = {
     equipOn = false,
     lastWeapon = '',
     flyOn = false,
-    flySpeed = 50,
+    flySpeed = 1,
     flyReverse = false,
+    flyUp = false,
+    flyDown = false,
     autoKeyOn = false,
     autoKeyInterval = 0.5,
     keyMap = { E = 'E', R = 'R', Q = 'Q', F = 'F', C = 'C', V = 'V' },
@@ -315,6 +329,15 @@ if (Cfg.cfgVer or 0) < 14 then
     local ds = { E = true, R = true, Q = true, F = true, C = true, V = true }
     for k, v in pairs(dm) do if Cfg.keyMap[k] == nil then Cfg.keyMap[k] = v end end
     for k, v in pairs(ds) do if Cfg.slotOn[k] == nil then Cfg.slotOn[k] = v end end
+end
+if (Cfg.cfgVer or 0) < 15 then
+    Cfg.cfgVer = 15
+    -- v14 的 flySpeed 是「stud/秒」(50~200)，v15 改成「并发循环数」(1~20)
+    if type(Cfg.flySpeed) ~= 'number' or Cfg.flySpeed < 1 or Cfg.flySpeed > 20 then
+        Cfg.flySpeed = 1
+    end
+    Cfg.flyUp = false
+    Cfg.flyDown = false
 end
 CfgSave()
 local function rgb(t)
@@ -541,63 +564,142 @@ local function setNoRecoil(v)
     CfgSave()
     if v then pcall(applyNoRecoil) else pcall(restoreNoRecoil) end
 end
--- ---------- 飞行 ----------
-local flyBV, flyBG, flyConn = nil, nil, nil
-local function stopFly()
-    if flyConn then pcall(function() flyConn:Disconnect() end) flyConn = nil end
-    if flyBV then pcall(function() flyBV:Destroy() end) flyBV = nil end
-    if flyBG then pcall(function() flyBG:Destroy() end) flyBG = nil end
-end
-local function startFly()
-    stopFly()
-    if not Cfg.flyOn then return end
-    local hr = myRoot()
-    if not hr then return end
+-- ---------- 飞行（v15：照用户给的 Fly GUI V3 机制，不建独立GUI）----------
+-- 原脚本里 ctrl 恒为 0，BodyGyro/BodyVelocity 的两个 while 分支不驱动移动；
+-- 真正生效的是 for i=1,speeds do spawn(Heartbeat -> chr:TranslateBy(MoveDirection))
+-- 所以只搬 TranslateBy + 禁用状态 + PlatformStand + 停动画，不搬空转 while，
+-- 也不用 BodyVelocity 覆盖 HRP 速度（避免与另一套飞行控制器打架 -> 定住）。
+local FLY_STATES = {'Climbing','FallingDown','Flying','Freefall','GettingUp',
+    'Jumping','Landed','Physics','PlatformStanding','Ragdoll','Running',
+    'RunningNoPhysics','Seated','StrafingNoPhysics','Swimming'}
+local flyConns = {}
+local function restoreHumanoid()
     pcall(function()
-        flyBV = Instance.new('BodyVelocity')
-        flyBV.Name = 'ZAV3_飞行速度'
-        flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-        flyBV.Velocity = Vector3.new(0, 0, 0)
-        flyBV.Parent = hr
-        flyBG = Instance.new('BodyGyro')
-        flyBG.Name = 'ZAV3_飞行朝向'
-        flyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
-        flyBG.P = 9e4
-        flyBG.Parent = hr
-        local spd = math.max(5, Cfg.flySpeed or 50)
-        flyConn = Run.Heartbeat:Connect(function()
-            if not Cfg.flyOn then stopFly() return end
-            local c = curChar()
-            local r = c and c:FindFirstChild('HumanoidRootPart')
-            if not (r and flyBV and flyBV.Parent == r) then startFly() return end
-            local cam = workspace.CurrentCamera
-            local cf = cam and cam.CFrame or r.CFrame
-            -- ★ v14：改回【移动键驱动】。Humanoid.MoveDirection 统一汇总
-            --   键盘 WASD 与手机虚拟摇杆（摇杆映射的就是它），按了才飞、
-            --   松开悬停；全程没有空格 / 左Shift，所以手机也能用。
-            local hum = c and c:FindFirstChildOfClass('Humanoid')
-            local md = hum and hum.MoveDirection or Vector3.new(0, 0, 0)
-            if md.Magnitude < 1e-4 then
-                -- 键盘兜底：部分执行器里 BodyVelocity 会清零 MoveDirection
-                local fwd = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
-                if fwd.Magnitude > 1e-4 then fwd = fwd.Unit end
-                local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
-                if right.Magnitude > 1e-4 then right = right.Unit end
+        local c = curChar()
+        if not c then return end
+        local h = c:FindFirstChildOfClass('Humanoid')
+        if h then
+            for _, n in ipairs(FLY_STATES) do
+                local st = Enum.HumanoidStateType[n]
+                if st then pcall(function() h:SetStateEnabled(st, true) end) end
+            end
+            pcall(function() h:ChangeState(Enum.HumanoidStateType.RunningNoPhysics) end)
+            pcall(function() h.PlatformStand = false end)
+            pcall(function()
+                for _, tr in ipairs(h:GetPlayingAnimationTracks()) do
+                    pcall(function() tr:AdjustSpeed(1) end)
+                end
+            end)
+            local ac = h:FindFirstChildOfClass('Animator')
+            if ac then
                 pcall(function()
-                    if UIS:IsKeyDown(Enum.KeyCode.W) then md = md + fwd end
-                    if UIS:IsKeyDown(Enum.KeyCode.S) then md = md - fwd end
-                    if UIS:IsKeyDown(Enum.KeyCode.D) then md = md + right end
-                    if UIS:IsKeyDown(Enum.KeyCode.A) then md = md - right end
+                    for _, tr in ipairs(ac:GetPlayingAnimationTracks()) do
+                        pcall(function() tr:AdjustSpeed(1) end)
+                    end
                 end)
             end
-            if md.Magnitude > 1e-4 then md = md.Unit end
-            if Cfg.flyReverse then md = -md end
-            pcall(function()
-                flyBV.Velocity = md * spd
-                flyBG.CFrame = cf
-            end)
-        end)
+        end
+        local an = c:FindFirstChild('Animate')
+        if an then an.Disabled = false end
+        -- ★ 销毁角色下【所有】BodyMover，包括另一份飞行GUI残留的
+        for _, b in ipairs(c:GetDescendants()) do
+            if b:IsA('BodyGyro') or b:IsA('BodyVelocity') or b:IsA('BodyPosition')
+                or b:IsA('BodyAngularVelocity') or b:IsA('BodyForce') then
+                pcall(function() b:Destroy() end)
+            end
+        end
     end)
+end
+local function stopFly()
+    for _, cn in ipairs(flyConns) do pcall(function() cn:Disconnect() end) end
+    flyConns = {}
+    genv.__zFlyWalk = false
+    restoreHumanoid()
+end
+local function startFly()
+    -- 若角色上已挂着别的飞行体（另一份独立GUI），先提示，避免两套物理打架
+    local foreign = 0
+    pcall(function()
+        local cc = curChar()
+        if cc then
+            for _, b in ipairs(cc:GetDescendants()) do
+                if b:IsA('BodyVelocity') or b:IsA('BodyGyro') or b:IsA('BodyPosition') then
+                    foreign = foreign + 1
+                end
+            end
+        end
+    end)
+    if foreign > 0 then pcall(function() notify(TXT.FLY_CONFLICT, 4) end) end
+    stopFly()
+    if not Cfg.flyOn then return end
+    local c = curChar()
+    local h = c and c:FindFirstChildOfClass('Humanoid')
+    if not (c and h) then return end
+    pcall(function()
+        for _, n in ipairs(FLY_STATES) do
+            local st = Enum.HumanoidStateType[n]
+            if st then pcall(function() h:SetStateEnabled(st, false) end) end
+        end
+        pcall(function() h:ChangeState(Enum.HumanoidStateType.Swimming) end)
+        pcall(function() h.PlatformStand = true end)
+        local an = c:FindFirstChild('Animate')
+        if an then an.Disabled = true end
+        pcall(function()
+            for _, tr in ipairs(h:GetPlayingAnimationTracks()) do
+                pcall(function() tr:AdjustSpeed(0) end)
+            end
+        end)
+        local ac = h:FindFirstChildOfClass('Animator')
+        if ac then
+            pcall(function()
+                for _, tr in ipairs(ac:GetPlayingAnimationTracks()) do
+                    pcall(function() tr:AdjustSpeed(0) end)
+                end
+            end)
+        end
+        local n = math.max(1, math.min(20, math.floor(Cfg.flySpeed or 1)))
+        genv.__zFlyWalk = true
+        -- ★ 核心：MoveDirection（键盘WASD / 手机摇杆都汇总到它）驱动 TranslateBy
+        --   speeds 个并发循环叠加 = 原脚本 +/- 按钮的速度效果
+        for i = 1, n do
+            local cn = Run.Heartbeat:Connect(function()
+                if not Cfg.flyOn or not genv.__zFlyWalk then return end
+                local ch = curChar()
+                local hu = ch and ch:FindFirstChildOfClass('Humanoid')
+                if not (ch and hu and hu.Parent) then return end
+                local md = hu.MoveDirection
+                local hr0 = ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart
+                if md.Magnitude > 1e-4 then
+                    local v = Cfg.flyReverse and -md or md
+                    local okT = pcall(function() ch:TranslateBy(v) end)
+                    if not okT and hr0 then
+                        pcall(function() hr0.CFrame = hr0.CFrame + v end)
+                    end
+                end
+                -- 上/下：原脚本按钮改成可点开关，手机能用
+                local dy = (Cfg.flyUp and 1 or 0) - (Cfg.flyDown and 1 or 0)
+                if dy ~= 0 and hr0 then
+                    pcall(function() hr0.CFrame = hr0.CFrame * CFrame.new(0, dy, 0) end)
+                end
+            end)
+            flyConns[#flyConns + 1] = cn
+        end
+    end)
+end
+local function cleanFlyResidue()
+    stopFly()
+    Cfg.flyOn = false
+    Cfg.flyUp = false
+    Cfg.flyDown = false
+    CfgSave()
+    pcall(function()
+        if Toggles then
+            if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+            if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
+            if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
+        end
+    end)
+    notify(TXT.FLY_CLEAN_OK, 3)
 end
 -- ---------- 穿墙 ----------
 local noclipConn, noclipOrig = nil, {}
@@ -1148,7 +1250,7 @@ local function buildControls()
         })
     end)
     addNum(GenBox, 'FlySpeed', {
-        Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 5, Max = 200, Rounding = 0,
+        Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 1, Max = 20, Rounding = 0,
         Tooltip = TXT.FLY_SPEED_TIP,
     }, 'flySpeed', function() if Cfg.flyOn then pcall(startFly) end end)
     tryAdd('反向飞行开关', function()
@@ -1158,6 +1260,32 @@ local function buildControls()
                 Cfg.flyReverse = v CfgSave()
                 if Cfg.flyOn then pcall(startFly) end
             end,
+        })
+    end)
+    tryAdd('持续上升开关', function()
+        GenBox:AddToggle('FlyUp', {
+            Text = TXT.SW_FLY_UP, Default = Cfg.flyUp, Tooltip = TXT.SW_FLY_UP_TIP,
+            Callback = function(v)
+                Cfg.flyUp = v
+                if v then Cfg.flyDown = false pcall(function() if Toggles and Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end end) end
+                CfgSave()
+            end,
+        })
+    end)
+    tryAdd('持续下降开关', function()
+        GenBox:AddToggle('FlyDown', {
+            Text = TXT.SW_FLY_DOWN, Default = Cfg.flyDown, Tooltip = TXT.SW_FLY_DOWN_TIP,
+            Callback = function(v)
+                Cfg.flyDown = v
+                if v then Cfg.flyUp = false pcall(function() if Toggles and Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end end) end
+                CfgSave()
+            end,
+        })
+    end)
+    tryAdd('清理残留飞行按钮', function()
+        GenBox:AddButton({
+            Text = TXT.FLY_CLEAN, Tooltip = TXT.FLY_CLEAN_TIP,
+            Func = function() cleanFlyResidue() end,
         })
     end)
     tryAdd('穿墙开关', function()
@@ -1389,7 +1517,8 @@ local function buildControls()
                 Cfg.zombieCd, Cfg.hitPerFrame = 0, 4
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
-                Cfg.flyOn, Cfg.flySpeed, Cfg.flyReverse = false, 50, false
+                Cfg.flyOn, Cfg.flySpeed, Cfg.flyReverse = false, 1, false
+                Cfg.flyUp, Cfg.flyDown = false, false
                 Cfg.autoKeyOn, Cfg.autoKeyInterval = false, 0.5
                 Cfg.keyMap = { E = 'E', R = 'R', Q = 'Q', F = 'F', C = 'C', V = 'V' }
                 Cfg.slotOn = { E = true, R = true, Q = true, F = true, C = true, V = true }
@@ -1409,6 +1538,8 @@ local function buildControls()
                         if Toggles.EquipOn then Toggles.EquipOn:SetValue(false) end
                         if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
                         if Toggles.FlyReverse then Toggles.FlyReverse:SetValue(false) end
+                        if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
+                        if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
                         if Toggles.AutoKeyOn then Toggles.AutoKeyOn:SetValue(false) end
                         for _, s in ipairs({'E','R','Q','F','C','V'}) do
                             if Toggles['Slot_' .. s] then Toggles['Slot_' .. s]:SetValue(true) end
@@ -1427,7 +1558,7 @@ local function buildControls()
                         if Options.ZombieCd then Options.ZombieCd:SetValue(0) end
                         if Options.HitPerFrame then Options.HitPerFrame:SetValue(4) end
                         if Options.WeaponFireRate then Options.WeaponFireRate:SetValue(0.01) end
-                        if Options.FlySpeed then Options.FlySpeed:SetValue(50) end
+                        if Options.FlySpeed then Options.FlySpeed:SetValue(1) end
                         if Options.AutoKeyInterval then Options.AutoKeyInterval:SetValue(0.5) end
                         if Options.WaveInterval then Options.WaveInterval:SetValue(0.5) end
                         if Options.UiScale then Options.UiScale:SetValue('1') end
@@ -1597,6 +1728,7 @@ local function startLoops()
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit))
                 setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and (Cfg.flyReverse and '反向' or '正向') or '关')
+                    .. '　上/下：' .. (Cfg.flyUp and '升' or (Cfg.flyDown and '降' or '停'))
                     .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
                     .. '　无后坐：' .. (Cfg.noRecoilOn and '开' or '关'))
                 setLabel(UI_WaveSt, '跳波：' .. (Cfg.waveOn and '开' or '关')
