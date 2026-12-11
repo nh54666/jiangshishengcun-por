@@ -1,5 +1,25 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v17
+--  杀戮光环 V3  ·  带UI完整版 v18
+--  ★ 本轮改动（逐条对应用户反馈）
+--    1. 删掉「持续上升 / 持续下降」两个控件与全部相关字段/逻辑。
+--       飞行改成【自动往相机面对的方向飞】：位移 = Camera.CFrame.LookVector
+--       * step（含俯仰，抬头就升、低头就降），不依赖移动键/摇杆、不用空格Shift，
+--       手机转视角即可。保留 v16 的悬停力 + BodyGyro + PlatformStand，
+--       所以不会再「弹弹的飞不起来」。
+--    2. 去掉自定义 ALT 隐藏键（含录制快捷键控件）。真因比「ALT 冲突」更深一层：
+--       a) UI watchdog 每秒执行 libScreen.Enabled=false -> true，库用右SHIFT
+--          刚隐藏就被脚本强行打开，所以 UI/鼠标都藏不住；
+--       b) applyHiddenState 又自己写 UIS.MouseIconEnabled，和库自带的鼠标
+--          渐隐逻辑互相抢。
+--       v18：watchdog 只挂回 Parent，绝不碰 Enabled；鼠标完全交给库自带
+--       右SHIFT（UI 和鼠标一起慢慢隐藏）；隐藏状态改由右SHIFT/浮动按钮
+--       显式翻转 + 轮询只补明确的隐藏信号，只用来收起四向箭头，
+--       浮动按钮永不隐藏。
+--    3. 「自动点左键移到上面」：从「自动」分组移到光环页第一个分组
+--       「杀戮光环」里，紧跟光环总开关下面（说明文字一起搬）。
+--  ★ 光环发包主体与 v16/v17 逐字相同（GunFire/GunHit 各 1 处、分帧、上限夹 8）。
+-- ============================================================
+--  v17 原始改动说明（保留作历史）
 --  ★ 本轮改动（逐条对应用户反馈）
 --    A. 飞行加回「上升 / 下降」（不加回反向飞行），并叠加相机俯仰升降：
 --       抬头推摇杆上升、低头推摇杆下降；v16 已有悬停力所以不会再弹。
@@ -44,7 +64,7 @@
 --    第三参僵尸位置）、蓝色 Linoria 原版格式、3 秒渐进加载、全静默
 --    （print/warn 0 处）、中文文案前置 TXT、零空行、范围/冷却/两个独立值、
 --    自动装备最后一把、武器速度强制接管+关时还原、光环页「自动」分组、
---    跳波、穿墙、枪无后坐力、缩放手柄挂主窗口右下角、隐藏键右ALT可录、
+--    跳波、穿墙、枪无后坐力、缩放手柄挂主窗口右下角、库自带右SHIFT隐藏、
 --    颜色独立存盘、一行短 payload + 网址自检 + 入口守护。
 -- ============================================================
 -- ---------- 头部：全部中文文案前置 ----------
@@ -86,18 +106,14 @@ local TXT = {
     LAST_OVERRIDE_TIP = '填了强制装备这把；留空自动取最后一个',
     LAST_NOW = '当前武器：',
     -- 通用功能
-    SW_FLY = '飞行(移动键/摇杆驱动)',
-    SW_FLY_TIP = '单个 Heartbeat + 悬停力 + TranslateBy(MoveDirection)，按移动键/摇杆才动，松开悬停；无空格与Shift',
+    SW_FLY = '飞行(朝视角面对方向)',
+    SW_FLY_TIP = '自动朝相机 LookVector 持续飞，抬头升/低头降；转视角即改方向，手机可用，无需按移动键',
     FLY_SPEED = '飞行速度(每帧位移)',
-    FLY_SPEED_TIP = '1~20，默认 2（约 120 stud/秒）；不再用并发循环，避免抖动',
+    FLY_SPEED_TIP = '1~20，默认 2（约 120 stud/秒）；带悬停力，不会弹跳',
     FLY_CLEAN = '清理残留飞行并恢复角色',
     FLY_CLEAN_TIP = '销毁角色下所有 BodyMover、恢复全部 Humanoid 状态，解决别人视角定住',
     FLY_CLEAN_OK = '已清理残留飞行体并恢复角色',
     FLY_CONFLICT = '警告：检测到其他飞行控制器，请二选一，别同时开两套',
-    SW_FLY_UP = '持续上升',
-    SW_FLY_UP_TIP = '开启后每帧上移；也可抬头推摇杆/按W上升（跟随相机俯仰）',
-    SW_FLY_DOWN = '持续下降',
-    SW_FLY_DOWN_TIP = '开启后每帧下移；也可低头推摇杆/按W下降（跟随相机俯仰）',
     SW_AFK = '防挂机',
     SW_AFK_TIP = 'Idled 事件用 VirtualUser 模拟右键按下/抬起，防止被踢；默认开',
     AFK_OK = '防挂机已开启',
@@ -106,7 +122,7 @@ local TXT = {
     SW_NORECOIL = '枪无后坐力',
     SW_NORECOIL_TIP = '把 EquippedConfig 里 recoil/kick/punch/sway 类数值置 0，关闭时还原',
     GEN_ST = '通用功能：待命',
-    GEN_INFO1 = '飞行带悬停力；上升/下降开关 + 抬头/低头推摇杆，手机可用',
+    GEN_INFO1 = '飞行自动朝视角方向持续飞；抬头升、低头降，转视角即改方向',
     GEN_INFO2 = '★ 不要同时注入另一份独立飞行GUI，两套物理控制器会导致角色定住',
     -- 自动分组
     AUTO_MASTER = '自动按键总开关',
@@ -165,19 +181,16 @@ local TXT = {
     SCALE = '界面缩放(0.6~1.6)',
     SCALE_TIP = '只改整体大小，不改控件排列与蓝色主题',
     SCALE_INFO = '右下角深色小方块已挂进主窗口内部，位置随缩放同步',
-    KEY_LBL = '隐藏键：',
-    KEY_REC = '点击录制新快捷键',
-    KEY_RECING = '请按任意键…',
-    KEY_INFO = '左ALT已移除，默认只右ALT',
+    KEY_LBL = '隐藏界面：右SHIFT（库自带）',
+    KEY_INFO = '按右SHIFT，UI 与鼠标一起渐隐；自定义 ALT 键已移除，不再冲突',
     KEY_SAVED = '快捷键已保存',
-    KEY_SAVE_TIP = '隐藏界面 = ',
     SW_FLOAT = '手机快捷按钮(可拖动)',
     SW_FLOAT_TIP = '点一下显示/隐藏主界面；隐藏主UI时它不会隐藏',
     FLOAT_TXT = '攻击',
     FLOAT_INFO1 = '按住可拖到顺手位置，自动保存',
     FLOAT_INFO2 = '深色方块，固定46x46，不随主UI缩放',
     SW_HIDE_HANDLE = '隐藏主UI时连四向箭头一起隐藏',
-    SW_HIDE_HANDLE_TIP = '开启后隐藏界面会同时收起右下角缩放手柄与系统光标',
+    SW_HIDE_HANDLE_TIP = '开启后按右SHIFT 隐藏主界面时，一并收起右下角缩放手柄（鼠标由库自己渐隐）',
     COLOR_TITLE = '界面配色（存独立文件）',
     COLOR_BLUE = '深蓝',
     COLOR_GRAY = '石墨',
@@ -193,13 +206,10 @@ local TXT = {
     DIAG_BTN = '显示当前状态',
     DIAG_LINE = '状态已写入内存表，控制台保持静默',
     NOTIFY_TITLE = '杀戮光环 V3',
-    NOTIFY_OK = '注入成功 | 右ALT 隐藏界面 | 配置已载入',
+    NOTIFY_OK = '注入成功 | 右SHIFT 隐藏界面与鼠标 | 配置已载入',
     NOTIFY_CFG = '配置',
     NOTIFY_RESET = '已恢复默认',
     NOTIFY_KEEP = '自动注入',
-    NOTIFY_KEY_REC = '录制快捷键',
-    NOTIFY_KEY_GO = '现在按任意键盘按键',
-    NOTIFY_KEY_OK = '快捷键已保存',
     NOTIFY_COPY_OK = '入口已复制，请粘进执行器自动执行列表（和 luarmor 同一位置）',
     NOTIFY_COPY_FAIL = '当前执行器不支持剪贴板，请手动复制设置页那行网址',
     NOTIFY_GUN_OK = '武器已重新接管，速度可改了',
@@ -291,8 +301,6 @@ local Cfg = {
     lastWeapon = '',
     flyOn = false,
     flySpeed = 2,
-    flyUp = false,
-    flyDown = false,
     afkOn = true,
     autoKeyOn = false,
     autoKeyInterval = 0.5,
@@ -308,7 +316,6 @@ local Cfg = {
     writeAE = true,
     autoUrl = DEFAULT_URL,
     uiScale = 1.0,
-    hideKey = 'RightAlt',
     hideHandle = true,
     floatOn = true,
     fx = 0.02,
@@ -388,9 +395,6 @@ if (Cfg.cfgVer or 0) < 16 then
 end
 if (Cfg.cfgVer or 0) < 17 then
     Cfg.cfgVer = 17
-    -- 加回上升/下降（反向飞行仍不加回）
-    Cfg.flyUp = false
-    Cfg.flyDown = false
     -- 每个槽位独立间隔：键位表/开关表也顺带补齐缺项
     if type(Cfg.slotIv) ~= 'table' then Cfg.slotIv = {} end
     if type(Cfg.keyMap) ~= 'table' then Cfg.keyMap = {} end
@@ -402,6 +406,10 @@ if (Cfg.cfgVer or 0) < 17 then
     end
     if Cfg.holdLMB == nil then Cfg.holdLMB = false end
 end
+if (Cfg.cfgVer or 0) < 18 then
+    Cfg.cfgVer = 18
+    -- 删除上升/下降与自定义隐藏键：Cfg 不再有这些键，keysOnly 合并会忽略老存档残留
+end
 CfgSave()
 local function rgb(t)
     return Color3.fromRGB(tonumber(t[1]) or 30, tonumber(t[2]) or 33, tonumber(t[3]) or 39)
@@ -411,12 +419,12 @@ local Library, ThemeManager, SaveManager, Window, Tabs, Box, GenBox, WaveBox, Au
 local HOST, libScreen, winFrame, scaleObj
 local resizeHandle, floatGui, floatBtn
 local splashGui, splashLbl
-local UI_KeyLbl, UI_RecBtn, UI_KeepState, UI_AEState, UI_State1, UI_State2
+local UI_KeepState, UI_AEState, UI_State1, UI_State2
 local UI_SpeedLbl, UI_GunLbl, UI_LastLbl, UI_GenSt, UI_WaveSt, UI_AutoSt
 local UI_MapBtns, UI_MapLbls = {}, {}
 local slotNext = {}
 local toggleUI, applyScale, applyColors, applyHiddenState, setLabel, notify
-local recordingKey, recordingSlot, uiHidden = false, nil, false
+local recordingSlot, uiHidden = nil, false
 local VIM = nil
 pcall(function() VIM = game:GetService('VirtualInputManager') end)
 local dir, char, GunFire, GunHit, SkipVote
@@ -725,7 +733,7 @@ local function startFly()
         flyBG.Parent = hr
         local step = math.max(1, math.min(20, math.floor(Cfg.flySpeed or 2)))
         genv.__zFlyWalk = true
-        -- ★ 单个 Heartbeat：MoveDirection 汇总键盘WASD与手机摇杆，一步 md*step
+        -- ★ 单个 Heartbeat：朝相机 LookVector 一步 dir*step（含俯仰），无需移动键
         flyConn = Run.Heartbeat:Connect(function()
             if not Cfg.flyOn or not genv.__zFlyWalk then return end
             local ch = curChar()
@@ -733,16 +741,10 @@ local function startFly()
             local r = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
             if not (ch and hu and hu.Parent and r) then return end
             local cam = workspace.CurrentCamera
-            local md = hu.MoveDirection
-            -- ★ v17：垂直方向 = 两个开关 + 相机俯仰（抬头推摇杆上升/低头下降）
-            local dy = (Cfg.flyUp and 1 or 0) - (Cfg.flyDown and 1 or 0)
-            if cam and md.Magnitude > 1e-4 then
-                local lv = cam.CFrame.LookVector
-                local f = Vector3.new(lv.X, 0, lv.Z)
-                if f.Magnitude > 1e-4 then f = f.Unit end
-                dy = dy + md:Dot(f) * lv.Y
-            end
-            local move = md * step + Vector3.new(0, dy * step, 0)
+            -- ★ v18：自动朝【相机面对的方向】持续飞，含俯仰（抬头升/低头降）
+            --   不需要移动键或摇杆，转视角即改方向，手机可用。
+            local dir = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+            local move = dir * step
             if move.Magnitude > 1e-4 then
                 pcall(function() ch:TranslateBy(move) end)
             end
@@ -758,15 +760,9 @@ end
 local function cleanFlyResidue()
     stopFly()
     Cfg.flyOn = false
-    Cfg.flyUp = false
-    Cfg.flyDown = false
     CfgSave()
     pcall(function()
-        if Toggles then
-            if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
-            if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
-            if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
-        end
+        if Toggles and Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
     end)
     notify(TXT.FLY_CLEAN_OK, 3)
 end
@@ -1185,26 +1181,39 @@ applyColors = function()
 end
 applyHiddenState = function()
     pcall(function()
-        if Cfg.hideHandle then
-            if resizeHandle then resizeHandle.Visible = not uiHidden end
-            UIS.MouseIconEnabled = not uiHidden
-        else
-            if resizeHandle then resizeHandle.Visible = true end
-            UIS.MouseIconEnabled = true
-        end
+        -- ★ 鼠标完全交给库自带的右SHIFT 渐隐逻辑，脚本不再写
+        --   UIS.MouseIconEnabled（之前两边抢着设，正是光标藏不住的原因之一）
+        if resizeHandle then resizeHandle.Visible = (not uiHidden) or (not Cfg.hideHandle) end
         if floatBtn then floatBtn.Visible = Cfg.floatOn end
     end)
 end
+-- ★ 库是「透明度渐变」隐藏，ScreenGui.Enabled 未必变 false，所以不能靠
+--   轮询去猜显示状态。改成：输入/按钮【显式翻转】，轮询只补明确的隐藏信号。
+local function markHidden(v)
+    if uiHidden == v then return end
+    uiHidden = v
+    pcall(applyHiddenState)
+end
+local function syncHiddenFromLib()
+    local hard = nil
+    pcall(function() if libScreen then hard = (libScreen.Enabled == false) end end)
+    pcall(function()
+        if hard ~= true and winFrame and winFrame.Visible == false then hard = true end
+    end)
+    -- 只在库明确把界面关掉时补一次；不反向强制改回，避免渐变期间被拉回
+    if hard == true and not uiHidden then markHidden(true) end
+end
 toggleUI = function()
-    uiHidden = not uiHidden
+    -- 浮动按钮点按：调库 + 显式翻转（库负责 UI/鼠标渐隐，我们只管箭头）
     local ok = pcall(function() Library:ToggleUI() end)
     if not ok then
         pcall(function()
             local g = Library.ScreenGui or (Library.Window and Library.Window.ScreenGui) or libScreen
-            if g then g.Enabled = not uiHidden end
+            if g then g.Enabled = not g.Enabled end
         end)
     end
-    applyHiddenState()
+    markHidden(not uiHidden)
+    task.delay(0.35, function() pcall(applyHiddenState) end)
 end
 -- ---------- 右下角四向箭头：直接挂进 winFrame 内部 ----------
 local function buildHandle()
@@ -1286,10 +1295,11 @@ local function startUIWatchdog()
                             return
                         end
                     end
-                    if not uiHidden and libScreen.Enabled == false then
-                        libScreen.Enabled = true
-                    end
+                    -- ★ 绝不碰 Enabled：库用右SHIFT 隐藏后，旧版 watchdog
+                    --   每秒把它强行打开，UI 和鼠标就永远藏不住。
+                    --   这里只挂回 Parent，显示/隐藏完全由库自己管。
                 end)
+                pcall(syncHiddenFromLib)
             end
         end
     end)
@@ -1359,6 +1369,14 @@ local function buildControls()
             Callback = function(v) Cfg.enabled = v CfgSave() end,
         })
     end)
+    -- ★ 「自动点左键」移到最上面：光环页第一个分组、总开关正下方
+    tryAdd('自动长按左键开关', function()
+        Box:AddToggle('HoldLMB', {
+            Text = TXT.SW_HOLD_LMB, Default = Cfg.holdLMB, Tooltip = TXT.SW_HOLD_LMB_TIP,
+            Callback = function(v) setHoldLMB(v) end,
+        })
+    end)
+    tryAdd('长按左键说明', function() Box:AddLabel(TXT.HOLD_LMB_INFO) end)
     addNum(Box, 'Range', {
         Text = TXT.RANGE, Default = Cfg.range, Min = 0, Max = 1000, Rounding = 0,
         Tooltip = TXT.RANGE_TIP,
@@ -1445,26 +1463,6 @@ local function buildControls()
         Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 1, Max = 20, Rounding = 0,
         Tooltip = TXT.FLY_SPEED_TIP,
     }, 'flySpeed', function() if Cfg.flyOn then pcall(startFly) end end)
-    tryAdd('持续上升开关', function()
-        GenBox:AddToggle('FlyUp', {
-            Text = TXT.SW_FLY_UP, Default = Cfg.flyUp, Tooltip = TXT.SW_FLY_UP_TIP,
-            Callback = function(v)
-                Cfg.flyUp = v
-                if v then Cfg.flyDown = false pcall(function() if Toggles and Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end end) end
-                CfgSave()
-            end,
-        })
-    end)
-    tryAdd('持续下降开关', function()
-        GenBox:AddToggle('FlyDown', {
-            Text = TXT.SW_FLY_DOWN, Default = Cfg.flyDown, Tooltip = TXT.SW_FLY_DOWN_TIP,
-            Callback = function(v)
-                Cfg.flyDown = v
-                if v then Cfg.flyUp = false pcall(function() if Toggles and Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end end) end
-                CfgSave()
-            end,
-        })
-    end)
     tryAdd('防挂机开关', function()
         GenBox:AddToggle('AfkOn', {
             Text = TXT.SW_AFK, Default = Cfg.afkOn, Tooltip = TXT.SW_AFK_TIP,
@@ -1559,13 +1557,6 @@ local function buildControls()
             Min = 0.1, Max = 5, Rounding = 2, Tooltip = TXT.AUTO_SLOT_IV_TIP,
         }, function(v) Cfg.slotIv[slot] = v end)
     end
-    tryAdd('自动长按左键开关', function()
-        AutoBox:AddToggle('HoldLMB', {
-            Text = TXT.SW_HOLD_LMB, Default = Cfg.holdLMB, Tooltip = TXT.SW_HOLD_LMB_TIP,
-            Callback = function(v) setHoldLMB(v) end,
-        })
-    end)
-    tryAdd('长按左键说明', function() AutoBox:AddLabel(TXT.HOLD_LMB_INFO) end)
     tryAdd('自动状态', function() UI_AutoSt = AutoBox:AddLabel(TXT.AUTO_ST) end)
     tryAdd('自动说明1', function() AutoBox:AddLabel(TXT.AUTO_INFO1) end)
     tryAdd('自动说明2', function() AutoBox:AddLabel(TXT.AUTO_INFO2) end)
@@ -1674,20 +1665,8 @@ local function buildControls()
         })
     end)
     tryAdd('缩放说明', function() UiBox:AddLabel(TXT.SCALE_INFO) end)
-    tryAdd('当前隐藏键', function()
-        UI_KeyLbl = UiBox:AddLabel(TXT.KEY_LBL .. Cfg.hideKey .. '（仅此一个）')
-    end)
-    tryAdd('录制快捷键', function()
-        UI_RecBtn = UiBox:AddButton({
-            Text = TXT.KEY_REC,
-            Func = function()
-                recordingKey = true
-                pcall(function() UI_RecBtn.Text = TXT.KEY_RECING end)
-                notify(TXT.NOTIFY_KEY_GO, 3)
-            end,
-        })
-    end)
-    tryAdd('隐藏键说明', function() UiBox:AddLabel(TXT.KEY_INFO) end)
+    tryAdd('隐藏方式说明1', function() UiBox:AddLabel(TXT.KEY_LBL) end)
+    tryAdd('隐藏方式说明2', function() UiBox:AddLabel(TXT.KEY_INFO) end)
     tryAdd('手机按钮开关', function()
         UiBox:AddToggle('FloatOn', {
             Text = TXT.SW_FLOAT, Default = Cfg.floatOn, Tooltip = TXT.SW_FLOAT_TIP,
@@ -1745,7 +1724,6 @@ local function buildControls()
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
                 Cfg.flyOn, Cfg.flySpeed = false, 2
-                Cfg.flyUp, Cfg.flyDown = false, false
                 Cfg.afkOn = true
                 Cfg.hitPerFrame = 4
                 Cfg.autoKeyOn, Cfg.autoKeyInterval = false, 0.5
@@ -1758,7 +1736,7 @@ local function buildControls()
                 Cfg.noclipOn, Cfg.noRecoilOn = false, false
                 Cfg.waveOn, Cfg.waveInterval = false, 0.5
                 Cfg.keepAlive, Cfg.writeAE, Cfg.autoUrl = true, true, DEFAULT_URL
-                Cfg.uiScale, Cfg.hideKey, Cfg.hideHandle = 1.0, 'RightAlt', true
+                Cfg.uiScale, Cfg.hideHandle = 1.0, true
                 Cfg.floatOn, Cfg.fx, Cfg.fy = true, 0.02, 0.72
                 Cfg.colors = { bg = {30, 33, 39}, line = {52, 58, 68},
                     text = {198, 246, 132}, accent = {56, 128, 160} }
@@ -1770,8 +1748,6 @@ local function buildControls()
                         if Toggles.SpeedOn then Toggles.SpeedOn:SetValue(true) end
                         if Toggles.EquipOn then Toggles.EquipOn:SetValue(false) end
                         if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
-                        if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
-                        if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
                         if Toggles.AfkOn then Toggles.AfkOn:SetValue(true) end
                         if Toggles.AutoKeyOn then Toggles.AutoKeyOn:SetValue(false) end
                         if Toggles.HoldLMB then Toggles.HoldLMB:SetValue(false) end
@@ -1802,7 +1778,6 @@ local function buildControls()
                     end
                 end)
                 setLabel(UI_KeepState, TXT.KEEP_STATE .. keepState())
-                setLabel(UI_KeyLbl, TXT.KEY_LBL .. 'RightAlt（仅此一个）')
                 setLabel(UI_SpeedLbl, TXT.SPEED_MOD)
                 refreshGunLabel()
                 refreshMapBtns()
@@ -1964,8 +1939,7 @@ local function startLoops()
                     .. '　目录：' .. (dir and '已连接' or '等待'))
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit))
-                setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '开' or '关')
-                    .. '　上/下：' .. (Cfg.flyUp and '升' or (Cfg.flyDown and '降' or '停'))
+                setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '朝视角方向' or '关')
                     .. '　防挂机：' .. (Cfg.afkOn and '开' or '关')
                     .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
                     .. '　无后坐：' .. (Cfg.noRecoilOn and '开' or '关'))
@@ -2105,11 +2079,11 @@ local function startLoops()
         end
     end)
 end
--- ---------- 隐藏键 ----------
+-- ---------- 输入：键位录制 + 跟随库自带右SHIFT ----------
 local function installKeys()
     UIS.InputBegan:Connect(function(inp, gp)
         local k = inp.KeyCode
-        -- ★ 键位映射录制优先级高于隐藏键录制
+        -- 槽位键位映射录制
         if recordingSlot then
             if inp.UserInputType == Enum.UserInputType.Keyboard and k and k.Name and k.Name ~= 'Unknown' then
                 Cfg.keyMap[recordingSlot] = k.Name
@@ -2121,20 +2095,22 @@ local function installKeys()
             end
             return
         end
-        if recordingKey then
-            if inp.UserInputType == Enum.UserInputType.Keyboard and k and k.Name and k.Name ~= 'Unknown' then
-                Cfg.hideKey = k.Name
-                recordingKey = false
-                CfgSave()
-                setLabel(UI_KeyLbl, TXT.KEY_LBL .. Cfg.hideKey .. '（仅此一个）')
-                pcall(function() UI_RecBtn.Text = TXT.KEY_REC end)
-                notify(TXT.NOTIFY_KEY_OK .. ' ' .. TXT.KEY_SAVE_TIP .. Cfg.hideKey, 3)
-            end
+        -- ★ 右SHIFT 由库自己处理（UI + 鼠标渐隐）。这里【不 toggle、不吞输入】，
+        --   只把我们的隐藏状态跟着翻一次，用来收起四向箭头。
+        if k == Enum.KeyCode.RightShift then
+            markHidden(not uiHidden)
+            task.delay(0.35, function() pcall(applyHiddenState) end)
+            task.delay(0.8, function() pcall(syncHiddenFromLib) end)
             return
         end
-        local want = Enum.KeyCode[Cfg.hideKey]
-        if want and k == want then pcall(toggleUI) return end
         if gp then return end
+    end)
+    -- 任何方式（库快捷键 / 设置页 / 浮动按钮）隐藏都能跟上
+    task.spawn(function()
+        while true do
+            task.wait(0.25)
+            pcall(syncHiddenFromLib)
+        end
     end)
 end
 -- ---------- 3 秒分阶段加载（大厅不卡）----------
