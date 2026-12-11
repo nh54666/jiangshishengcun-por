@@ -1,17 +1,18 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v19
---  ★ 本轮改动：「每秒打同一个人的上限改成 40，且要在开启武器修改的情况下」
---    UI 上没有一个控件字面叫这个名字，按最贴合原意一次覆盖两种可能：
---    ① 新增【每秒打同一僵尸上限】sameZombieCap，默认 40（滑条 1~40）：
---       按自然秒对每只僵尸计数，达到 40 就跳过；
---    ② 【每帧命中上限】从硬夹 8 放宽到 40，滑条 Max 8->40；
---    ★ 两条都只在【改武器攻击速度 speedOn = true】时才生效/放宽到 40：
---       - speedOn 关闭：每秒次数上限不启用（沿用原 zombieCd 冷却），
---         每帧上限仍硬夹 8（守住上一版防「角色定住」的设置）；
---       - speedOn 开启：次数上限 40 / 每帧上限可到 40。
---    理由：开启武器修改后 EquippedConfig.Damage=999999 一发秒杀，
---    才适合放宽发包；没开时放宽只会把服务端位置校验打崩。
---  ★ 原「同僵尸冷却(秒)」滑条保留不动，两者可叠加使用。
+--  杀戮光环 V3  ·  带UI完整版 v20
+--  ★ 本轮改动（逐条对应用户反馈）
+--    1. 【每秒打同一僵尸上限】整个功能删除：控件、文案、Cfg 字段、
+--       迁移、按自然秒计数 hitSec/hitCount、发送时的 cap 判断、状态栏、
+--       恢复默认全部清零，正文里 sameZombieCap 引用 0 处。
+--    2. 【每帧命中上限】统一改成 15：滑条 Max 40->15、默认 40->15、
+--       主循环硬夹 15（不再绑「改武器攻击速度」开关，去掉 v19 的
+--       条件分支），恢复默认 15，状态栏显示实际值。
+--       ★ cfgVer<20 时强制把老存档的 4 / 40 覆盖成 15，
+--         否则读档深合并会保留旧值、界面还是显示 4/40。
+--    3. 理由：截图里滑块是 4/40，40 太猛容易撞服务端位置校验导致
+--       「角色定住」，15 是 8 与 40 之间的折中；删掉每秒上限后
+--       光环分组少一层控件，逻辑也回到单一上限。
+--  ★ 原「同僵尸冷却(秒)」滑条保留不动。
 -- ============================================================
 --  v18 原始改动说明（保留作历史）
 --  ★ 本轮改动（逐条对应用户反馈）
@@ -102,11 +103,8 @@ local TXT = {
     AURA_IV_TIP = '★ 独立值1：只控制杀戮光环批次发包频率',
     ZCD = '同僵尸冷却(秒)',
     ZCD_TIP = '同一只僵尸两次攻击的最小间隔，0 = 不限制',
-    HPF = '每帧命中上限(最高40)',
-    HPF_TIP = '仅在「改武器攻击速度」开启时可到40；关闭时硬夹8防角色定住',
-    SZC = '每秒打同一僵尸上限(最高40)',
-    SZC_TIP = '默认40；仅在「改武器攻击速度」开启时生效，同一只僵尸每秒最多命中40次；关闭时不启用',
-    CAP_INFO = '以上两项上限都只在「改武器攻击速度」开启时才放宽到40',
+    HPF = '每帧命中上限(最高15)',
+    HPF_TIP = '分帧发送，硬夹 15；默认 15。调太高容易触发服务端位置校验导致角色定住',
     SW_SPEED = '改武器攻击速度',
     SW_SPEED_TIP = '开=写 EquippedConfig 并归零 LastFireTime；关=把武器数值调回原样',
     SPEED_MOD = '武器数值：已改写',
@@ -311,8 +309,7 @@ local Cfg = {
     range = 0,
     auraInterval = 0.15,
     zombieCd = 0,
-    hitPerFrame = 40,
-    sameZombieCap = 40,
+    hitPerFrame = 15,
     speedOn = true,
     weaponFireRate = 0.01,
     equipOn = false,
@@ -408,7 +405,7 @@ if (Cfg.cfgVer or 0) < 16 then
         Cfg.flySpeed = 2
     end
     if Cfg.afkOn == nil then Cfg.afkOn = true end
-    if type(Cfg.hitPerFrame) ~= 'number' or Cfg.hitPerFrame > 40 then Cfg.hitPerFrame = 40 end
+    if type(Cfg.hitPerFrame) ~= 'number' or Cfg.hitPerFrame > 15 then Cfg.hitPerFrame = 15 end
     if Cfg.hitPerFrame < 1 then Cfg.hitPerFrame = 1 end
 end
 if (Cfg.cfgVer or 0) < 17 then
@@ -430,9 +427,13 @@ if (Cfg.cfgVer or 0) < 18 then
 end
 if (Cfg.cfgVer or 0) < 19 then
     Cfg.cfgVer = 19
-    -- 用户要求：每秒打同一人上限改 40，且仅在开启武器修改时生效
-    Cfg.sameZombieCap = 40
-    Cfg.hitPerFrame = 40
+    -- v19 曾加过每秒上限，v20 已整体删除；此处不再写 any 字段
+end
+if (Cfg.cfgVer or 0) < 20 then
+    Cfg.cfgVer = 20
+    -- ★ 强制覆盖老存档：截图里是 4/40，深合并会保留旧值导致界面不生效
+    --   老存档里残留的每秒上限字段 Cfg 表已无此键，keysOnly 合并会自动忽略
+    Cfg.hitPerFrame = 15
 end
 CfgSave()
 local function rgb(t)
@@ -1413,15 +1414,10 @@ local function buildControls()
         Text = TXT.ZCD, Default = Cfg.zombieCd, Min = 0, Max = 2, Rounding = 2,
         Tooltip = TXT.ZCD_TIP,
     }, 'zombieCd')
-    addNum(Box, 'SameZombieCap', {
-        Text = TXT.SZC, Default = Cfg.sameZombieCap, Min = 1, Max = 40, Rounding = 0,
-        Tooltip = TXT.SZC_TIP,
-    }, 'sameZombieCap')
     addNum(Box, 'HitPerFrame', {
-        Text = TXT.HPF, Default = Cfg.hitPerFrame, Min = 1, Max = 40, Rounding = 0,
+        Text = TXT.HPF, Default = Cfg.hitPerFrame, Min = 1, Max = 15, Rounding = 0,
         Tooltip = TXT.HPF_TIP,
     }, 'hitPerFrame')
-    tryAdd('上限条件说明', function() Box:AddLabel(TXT.CAP_INFO) end)
     tryAdd('改武器攻击速度开关', function()
         Box:AddToggle('SpeedOn', {
             Text = TXT.SW_SPEED, Default = Cfg.speedOn, Tooltip = TXT.SW_SPEED_TIP,
@@ -1749,7 +1745,7 @@ local function buildControls()
             Text = TXT.RESET_BTN,
             Func = function()
                 Cfg.enabled, Cfg.range, Cfg.auraInterval = true, 0, 0.15
-                Cfg.zombieCd, Cfg.hitPerFrame, Cfg.sameZombieCap = 0, 40, 40
+                Cfg.zombieCd, Cfg.hitPerFrame = 0, 15
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
                 Cfg.flyOn, Cfg.flySpeed = false, 2
@@ -1794,8 +1790,7 @@ local function buildControls()
                         if Options.Range then Options.Range:SetValue(0) end
                         if Options.AuraInterval then Options.AuraInterval:SetValue(0.15) end
                         if Options.ZombieCd then Options.ZombieCd:SetValue(0) end
-                        if Options.HitPerFrame then Options.HitPerFrame:SetValue(40) end
-                        if Options.SameZombieCap then Options.SameZombieCap:SetValue(40) end
+                        if Options.HitPerFrame then Options.HitPerFrame:SetValue(15) end
                         if Options.WeaponFireRate then Options.WeaponFireRate:SetValue(0.01) end
                         if Options.FlySpeed then Options.FlySpeed:SetValue(2) end
                         if Options.AutoKeyInterval then Options.AutoKeyInterval:SetValue(0.5) end
@@ -1906,8 +1901,6 @@ local function doFireOnce()
 end
 local function startLoops()
     local cd, queue, qHead, acc = {}, {}, 1, 0
-    -- ★ v19：按【自然秒】统计每只僵尸被命中次数（只在开启武器修改时启用）
-    local hitSec, hitCount = math.floor(tick()), {}
     local uacc, lastClean, lastHit = 0, tick(), 0
     Run.Heartbeat:Connect(function(dt)
         uacc = uacc + dt
@@ -1918,12 +1911,6 @@ local function startLoops()
         -- ★ 杀戮光环（v8 真链路 + 范围 / 冷却 / 独立间隔）
         if not Cfg.enabled then return end
         maybeAutoLearn()
-        -- ★ v19：按自然秒统计【实际发包】次数；每秒上限仅在开启武器修改时生效
-        local nowT = tick()
-        local secNow = math.floor(nowT)
-        if secNow ~= hitSec then hitSec, hitCount = secNow, {} end
-        local capOn = (Cfg.speedOn == true)
-        local cap = math.max(1, math.min(40, math.floor(Cfg.sameZombieCap or 40)))
         acc = acc + dt
         local iv = math.max(0.05, Cfg.auraInterval or 0.15)
         if acc >= iv and qHead > #queue then
@@ -1952,19 +1939,15 @@ local function startLoops()
         end
         if GunHit then
             local tn = curToolName()
-            -- ★ v19：开启「改武器攻击速度」才允许放宽到40；关闭时仍硬夹8防定住
-            local topCap = (Cfg.speedOn == true) and 40 or 8
-            local lim = math.max(1, math.min(topCap, math.floor(Cfg.hitPerFrame or 4)))
+            -- ★ v20：统一硬夹 15，不再绑「改武器攻击速度」开关
+            local lim = math.max(1, math.min(15, math.floor(Cfg.hitPerFrame or 15)))
             local sent = 0
             while qHead <= #queue and sent < lim do
                 local t = queue[qHead]
                 qHead = qHead + 1
-                -- ★ 同一只僵尸每秒最多命中 cap 次（仅开启武器修改时生效）
-                if capOn and (hitCount[t.id] or 0) >= cap then continue end
                 genv.__zSelf = true
                 pcall(function() GunHit:FireServer(tn, t.id, t.pos) end)
                 genv.__zSelf = false
-                hitCount[t.id] = (hitCount[t.id] or 0) + 1
                 sent = sent + 1
                 lastHit = lastHit + 1
             end
@@ -1981,7 +1964,7 @@ local function startLoops()
                     .. '　目录：' .. (dir and '已连接' or '等待'))
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit)
-                    .. '　上限：' .. (Cfg.speedOn and ('40(改速开)') or '8(改速关)'))
+                    .. '　每帧上限：' .. tostring(math.max(1, math.min(15, math.floor(Cfg.hitPerFrame or 15)))))
                 setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '朝视角方向' or '关')
                     .. '　防挂机：' .. (Cfg.afkOn and '开' or '关')
                     .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
