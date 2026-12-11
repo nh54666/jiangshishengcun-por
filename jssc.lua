@@ -1,5 +1,24 @@
 -- ============================================================
---  杀戮光环 V3  ·  带UI完整版 v16
+--  杀戮光环 V3  ·  带UI完整版 v17
+--  ★ 本轮改动（逐条对应用户反馈）
+--    A. 飞行加回「上升 / 下降」（不加回反向飞行），并叠加相机俯仰升降：
+--       抬头推摇杆上升、低头推摇杆下降；v16 已有悬停力所以不会再弹。
+--    B. 修「改键位不显示新键」：Linoria 的 AddButton 返回的是表对象，
+--       直接 o.Text / o:Set 都改不到内部 TextLabel。setLabel 增强多路径
+--       兼容（SetText / .Button.Text / .Label.Text / .Text / :Set），
+--       并给每个槽位额外加一个独立 Label 显示当前键（Label 一定可靠）。
+--    C. 「每个自动按键后面单独控制点击间隔」：新增 slotIv[E/R/Q/F/C/V]
+--       六张独立间隔表，每槽位开关+键位按钮+键位显示+独立间隔滑块；
+--       循环改成按各自 next 时间独立触发，不再全局 wait。
+--    D. 新增「自动长按攻击键左键」：按住不放（不是点击），多签名
+--       VirtualInputManager / mouse1press 兜底，关闭与停止时确保 release。
+--    E. 修「关了又开自动注入后不行」：v16 关闭时 queueteleport('') 会
+--       污染执行器队列状态，重新打开后排队被忽略。本版移除空串覆盖，
+--       改为关闭只删入口；打开时清冷却+立即重排+重写全部入口；
+--       另加「强制重建自动注入」按钮与入口文件实际数量自检。
+--  ★ 光环发包主体与 v16 相同（GunFire/GunHit 各 1 处、分帧、上限夹 8）。
+-- ============================================================
+--  v16 原始改动说明（保留作历史）
 --  ★ 本轮改动（逐条对应用户反馈）
 --    1. 删掉「反向飞行 / 持续上升 / 持续下降」三个控件与全部相关逻辑。
 --    2. 修飞行「弹弹的飞不起来」：v15 有两处物理冲突 ——
@@ -75,6 +94,10 @@ local TXT = {
     FLY_CLEAN_TIP = '销毁角色下所有 BodyMover、恢复全部 Humanoid 状态，解决别人视角定住',
     FLY_CLEAN_OK = '已清理残留飞行体并恢复角色',
     FLY_CONFLICT = '警告：检测到其他飞行控制器，请二选一，别同时开两套',
+    SW_FLY_UP = '持续上升',
+    SW_FLY_UP_TIP = '开启后每帧上移；也可抬头推摇杆/按W上升（跟随相机俯仰）',
+    SW_FLY_DOWN = '持续下降',
+    SW_FLY_DOWN_TIP = '开启后每帧下移；也可低头推摇杆/按W下降（跟随相机俯仰）',
     SW_AFK = '防挂机',
     SW_AFK_TIP = 'Idled 事件用 VirtualUser 模拟右键按下/抬起，防止被踢；默认开',
     AFK_OK = '防挂机已开启',
@@ -83,7 +106,7 @@ local TXT = {
     SW_NORECOIL = '枪无后坐力',
     SW_NORECOIL_TIP = '把 EquippedConfig 里 recoil/kick/punch/sway 类数值置 0，关闭时还原',
     GEN_ST = '通用功能：待命',
-    GEN_INFO1 = '飞行带悬停力，按移动键/摇杆才动；反向/上升/下降已移除',
+    GEN_INFO1 = '飞行带悬停力；上升/下降开关 + 抬头/低头推摇杆，手机可用',
     GEN_INFO2 = '★ 不要同时注入另一份独立飞行GUI，两套物理控制器会导致角色定住',
     -- 自动分组
     AUTO_MASTER = '自动按键总开关',
@@ -102,9 +125,17 @@ local TXT = {
     AUTO_MAP_GO = '请按下要绑定的键…',
     AUTO_MAP_OK = '键位已保存：',
     AUTO_MAP_TIP = '点一下再按任意键盘按键，自动存盘；换枪/换图不会丢',
+    AUTO_KEY_LBL = '当前键：',
+    AUTO_KEY_LBL_TIP = '改键后这一行会实时更新（独立 Label，不依赖按钮文字）',
+    AUTO_SLOT_IV = ' · 单独点击间隔(秒)',
+    AUTO_SLOT_IV_TIP = '每个按键各自计时，互不等待；0.1~5 秒，默认 0.5',
     AUTO_INFO1 = 'E/R/Q/F 与 C/V 分开开关；键位可逐个重新映射',
     AUTO_INFO2 = '模拟按键优先 VirtualInputManager，失败自动退 keypress',
+    AUTO_INFO3 = '每个动作后面跟自己的间隔滑块，改哪个只影响那一个',
     AUTO_ST = '自动按键：待命',
+    SW_HOLD_LMB = '自动长按攻击键(左键)',
+    SW_HOLD_LMB_TIP = '按住鼠标左键不放，不是点击；关闭时自动抬起，不会卡住左键',
+    HOLD_LMB_INFO = '优先 VirtualInputManager，失败自动退 mouse1press/mouse1release',
     -- 跳波
     SW_WAVE = '跳波(重复投票跳过)',
     SW_WAVE_TIP = '开启时按间隔重复 WaveRemotes.SkipVote:FireServer(true)',
@@ -188,8 +219,16 @@ local TXT = {
     AE_CHECK_TIP = '只做 HttpGet 长度检查，不重新执行、不打印任何内容',
     KEEP_INFO7 = '本版队列/入口已回归一行短 loadstring，避免长 payload 被截断',
     KEEP_INFO8 = '关闭自动注入会删除全部入口文件；下次进服不再自动执行',
+    KEEP_INFO9 = '关了又开失效时点「强制重建自动注入」；关闭期间若退出过游戏需手动注入一次',
     KEEP_OFF_STATE = '已关闭（入口已清除）',
     BOOT_RETRY = '加载未完成，正在自动重试',
+    KEEP_REBUILD = '强制重建自动注入',
+    KEEP_REBUILD_TIP = '清队列冷却 + 重新排队 + 重写全部入口文件，修「关了又开」后失效',
+    KEEP_REBUILD_OK = '已重建：入口 ',
+    KEEP_REBUILD_UNIT = ' 处；队列 ',
+    KEEP_CHECK = '入口实际存在：',
+    KEEP_CHECK_UNIT = ' 处',
+    KEEP_CHECK_BTN = '检测入口文件数量',
 }
 -- ---------- 常量 ----------
 local DEFAULT_URL = 'https://raw.githubusercontent.com/nh54666/jiangshishengcun-por/refs/heads/main/jssc.lua'
@@ -252,11 +291,15 @@ local Cfg = {
     lastWeapon = '',
     flyOn = false,
     flySpeed = 2,
+    flyUp = false,
+    flyDown = false,
     afkOn = true,
     autoKeyOn = false,
     autoKeyInterval = 0.5,
     keyMap = { E = 'E', R = 'R', Q = 'Q', F = 'F', C = 'C', V = 'V' },
     slotOn = { E = true, R = true, Q = true, F = true, C = true, V = true },
+    slotIv = { E = 0.5, R = 0.5, Q = 0.5, F = 0.5, C = 0.5, V = 0.5 },
+    holdLMB = false,
     noclipOn = false,
     noRecoilOn = false,
     waveOn = false,
@@ -343,6 +386,22 @@ if (Cfg.cfgVer or 0) < 16 then
     if type(Cfg.hitPerFrame) ~= 'number' or Cfg.hitPerFrame > 8 then Cfg.hitPerFrame = 4 end
     if Cfg.hitPerFrame < 1 then Cfg.hitPerFrame = 1 end
 end
+if (Cfg.cfgVer or 0) < 17 then
+    Cfg.cfgVer = 17
+    -- 加回上升/下降（反向飞行仍不加回）
+    Cfg.flyUp = false
+    Cfg.flyDown = false
+    -- 每个槽位独立间隔：键位表/开关表也顺带补齐缺项
+    if type(Cfg.slotIv) ~= 'table' then Cfg.slotIv = {} end
+    if type(Cfg.keyMap) ~= 'table' then Cfg.keyMap = {} end
+    if type(Cfg.slotOn) ~= 'table' then Cfg.slotOn = {} end
+    for _, k in ipairs({'E','R','Q','F','C','V'}) do
+        if type(Cfg.slotIv[k]) ~= 'number' then Cfg.slotIv[k] = 0.5 end
+        if Cfg.keyMap[k] == nil then Cfg.keyMap[k] = k end
+        if Cfg.slotOn[k] == nil then Cfg.slotOn[k] = true end
+    end
+    if Cfg.holdLMB == nil then Cfg.holdLMB = false end
+end
 CfgSave()
 local function rgb(t)
     return Color3.fromRGB(tonumber(t[1]) or 30, tonumber(t[2]) or 33, tonumber(t[3]) or 39)
@@ -354,7 +413,8 @@ local resizeHandle, floatGui, floatBtn
 local splashGui, splashLbl
 local UI_KeyLbl, UI_RecBtn, UI_KeepState, UI_AEState, UI_State1, UI_State2
 local UI_SpeedLbl, UI_GunLbl, UI_LastLbl, UI_GenSt, UI_WaveSt, UI_AutoSt
-local UI_MapBtns = {}
+local UI_MapBtns, UI_MapLbls = {}, {}
+local slotNext = {}
 local toggleUI, applyScale, applyColors, applyHiddenState, setLabel, notify
 local recordingKey, recordingSlot, uiHidden = false, nil, false
 local VIM = nil
@@ -672,13 +732,22 @@ local function startFly()
             local hu = ch and ch:FindFirstChildOfClass('Humanoid')
             local r = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
             if not (ch and hu and hu.Parent and r) then return end
+            local cam = workspace.CurrentCamera
             local md = hu.MoveDirection
-            if md.Magnitude > 1e-4 then
-                pcall(function() ch:TranslateBy(md * step) end)
+            -- ★ v17：垂直方向 = 两个开关 + 相机俯仰（抬头推摇杆上升/低头下降）
+            local dy = (Cfg.flyUp and 1 or 0) - (Cfg.flyDown and 1 or 0)
+            if cam and md.Magnitude > 1e-4 then
+                local lv = cam.CFrame.LookVector
+                local f = Vector3.new(lv.X, 0, lv.Z)
+                if f.Magnitude > 1e-4 then f = f.Unit end
+                dy = dy + md:Dot(f) * lv.Y
+            end
+            local move = md * step + Vector3.new(0, dy * step, 0)
+            if move.Magnitude > 1e-4 then
+                pcall(function() ch:TranslateBy(move) end)
             end
             pcall(function()
                 if flyBV and flyBV.Parent == r then flyBV.Velocity = Vector3.new(0, 0, 0) end
-                local cam = workspace.CurrentCamera
                 if flyBG and flyBG.Parent == r and cam then
                     flyBG.CFrame = CFrame.new(r.Position) * (cam.CFrame - cam.CFrame.Position)
                 end
@@ -689,9 +758,15 @@ end
 local function cleanFlyResidue()
     stopFly()
     Cfg.flyOn = false
+    Cfg.flyUp = false
+    Cfg.flyDown = false
     CfgSave()
     pcall(function()
-        if Toggles and Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+        if Toggles then
+            if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+            if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
+            if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
+        end
     end)
     notify(TXT.FLY_CLEAN_OK, 3)
 end
@@ -771,6 +846,37 @@ local function refreshMapBtns()
     for slot, b in pairs(UI_MapBtns) do
         pcall(function() setLabel(b, mapBtnText(slot)) end)
     end
+    -- ★ 额外刷新独立 Label：按钮文字若因库版本改不动，这行仍然显示新键
+    for slot, l in pairs(UI_MapLbls) do
+        pcall(function()
+            setLabel(l, TXT.AUTO_KEY_LBL .. tostring(Cfg.keyMap[slot] or '?'))
+        end)
+    end
+end
+-- ---------- 自动长按左键（按住不放，不是点击）----------
+local function sendLMB(down)
+    local ok = false
+    pcall(function()
+        if VIM then
+            ok = (pcall(function() VIM:SendMouseButtonEvent(0, 0, 0, down, game, 0) end))
+            if not ok then ok = (pcall(function() VIM:SendMouseButtonEvent(0, 0, 0, down, nil, 0) end)) end
+            if not ok then ok = (pcall(function() VIM:SendMouseButtonEvent(0, 0, 0, down) end)) end
+        end
+    end)
+    if ok then return true end
+    pcall(function()
+        if down and type(mouse1press) == 'function' then
+            ok = (pcall(function() mouse1press() end))
+        elseif (not down) and type(mouse1release) == 'function' then
+            ok = (pcall(function() mouse1release() end))
+        end
+    end)
+    return ok
+end
+local function setHoldLMB(v)
+    Cfg.holdLMB = v
+    CfgSave()
+    if not v then pcall(function() sendLMB(false) end) end
 end
 -- ---------- 自动注入（IY 6.5 源码 6577-6583 行同款 + 第二通道）----------
 -- 简单一行：给剪贴板 / 执行器自动执行列表用，人能看懂
@@ -851,13 +957,49 @@ local function enqueue()
     log(TXT.LOG_QUEUED, p)
     return ok
 end
+-- 统计入口文件实际存在几个（给状态栏 / 自检按钮用）
+local function aeCount()
+    if not FS_OK then return 0 end
+    local n = 0
+    local ps = {}
+    for _, p in ipairs(AE_PATHS) do ps[#ps + 1] = p end
+    ps[#ps + 1] = LOCAL_AE
+    for _, p in ipairs(ps) do
+        pcall(function()
+            if isfile(p) then
+                local ok, c = pcall(function() return readfile(p) end)
+                if ok and type(c) == 'string' and #c > 20 then n = n + 1 end
+            end
+        end)
+    end
+    return n
+end
+-- ★ 修「关了又开就不行」：v16 关闭时 queueteleport('') 会污染执行器
+--   队列状态（部分执行器把空串当成已消费/禁用，之后重排被忽略）。
+--   v17 关闭只删入口文件，绝不再写空队列；打开时清冷却 + 立即重排 +
+--   重写全部入口，一步不漏。
+local function forceRebuildAuto()
+    Cfg.keepAlive = true
+    Cfg.writeAE = true
+    CfgSave()
+    genv.__zLastQueue = 0
+    local okQ = enqueue()
+    local n = writeAutoExec()
+    local real = aeCount()
+    setLabel(UI_KeepState, TXT.KEEP_STATE .. keepState())
+    setLabel(UI_AEState, TXT.AE_STATE .. TXT.KEEP_CHECK .. tostring(real) .. TXT.KEEP_CHECK_UNIT)
+    notify(TXT.KEEP_REBUILD_OK .. tostring(real) .. TXT.KEEP_REBUILD_UNIT
+        .. (okQ and '成功' or '不可用'), 5)
+    return real
+end
 local function applyKeep()
     if Cfg.keepAlive then
+        -- 重新打开时一定要清掉 2 秒冷却，否则紧接着的传送会被跳过
+        genv.__zLastQueue = 0
         enqueue()
     else
         log(TXT.LOG_KEEP_OFF)
-        -- 已排入的传送队列没法直接取消，尝试用空串覆盖（部分执行器支持）
-        if queueteleport then pcall(function() queueteleport('') end) end
+        -- 不调用 queueteleport('')：空串会让部分执行器后续排队失效
     end
     local n = writeAutoExec()
     setLabel(UI_KeepState, TXT.KEEP_STATE .. keepState())
@@ -872,20 +1014,45 @@ notify = function(s, d)
 end
 setLabel = function(o, t)
     if not o then return end
+    t = tostring(t)
+    -- ★ 修「改键位不显示」：Linoria 的 AddButton / AddLabel 返回的是表对象，
+    --   内部 TextLabel 藏在 .Button / .Label / .Main 下，直接 .Text 无效。
+    --   多路径全试一遍，任一成功即可；失败也不抛错。
     pcall(function() o:Set(t) end)
+    pcall(function() o:SetText(t) end)
     pcall(function() o.Text = t end)
+    for _, k in ipairs({'Button','Label','Main','TextLabel','Title','Frame','Object'}) do
+        pcall(function()
+            local c = o[k]
+            if c ~= nil and (type(c) == 'table' or type(c) == 'userdata') then
+                pcall(function() c.Text = t end)
+            end
+        end)
+    end
+    pcall(function()
+        if type(o) == 'table' then
+            for _, v in pairs(o) do
+                if (type(v) == 'userdata' or type(v) == 'table') then
+                    pcall(function() v.Text = t end)
+                end
+            end
+        end
+    end)
 end
 local function tryAdd(tag, fn)
     local ok, err = pcall(fn)
     if not ok then log('控件跳过', tag, err) end
     return ok
 end
+local function putCfg(key, v)
+    if type(key) == 'function' then key(v) else Cfg[key] = v end
+end
 local function addNum(box, idx, opts, key, onChanged)
     local o = {}
     for k, v in pairs(opts) do o[k] = v end
     local oldCb = o.Callback
     o.Callback = function(v)
-        Cfg[key] = v
+        putCfg(key, v)
         CfgSave()
         if oldCb then oldCb(v) end
         if onChanged then onChanged(v) end
@@ -901,7 +1068,7 @@ local function addNum(box, idx, opts, key, onChanged)
                 if n then
                     if o.Min then n = math.max(o.Min, n) end
                     if o.Max then n = math.min(o.Max, n) end
-                    Cfg[key] = n CfgSave()
+                    putCfg(key, n) CfgSave()
                     if oldCb then oldCb(n) end
                     if onChanged then onChanged(n) end
                 end
@@ -1278,6 +1445,26 @@ local function buildControls()
         Text = TXT.FLY_SPEED, Default = Cfg.flySpeed, Min = 1, Max = 20, Rounding = 0,
         Tooltip = TXT.FLY_SPEED_TIP,
     }, 'flySpeed', function() if Cfg.flyOn then pcall(startFly) end end)
+    tryAdd('持续上升开关', function()
+        GenBox:AddToggle('FlyUp', {
+            Text = TXT.SW_FLY_UP, Default = Cfg.flyUp, Tooltip = TXT.SW_FLY_UP_TIP,
+            Callback = function(v)
+                Cfg.flyUp = v
+                if v then Cfg.flyDown = false pcall(function() if Toggles and Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end end) end
+                CfgSave()
+            end,
+        })
+    end)
+    tryAdd('持续下降开关', function()
+        GenBox:AddToggle('FlyDown', {
+            Text = TXT.SW_FLY_DOWN, Default = Cfg.flyDown, Tooltip = TXT.SW_FLY_DOWN_TIP,
+            Callback = function(v)
+                Cfg.flyDown = v
+                if v then Cfg.flyUp = false pcall(function() if Toggles and Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end end) end
+                CfgSave()
+            end,
+        })
+    end)
     tryAdd('防挂机开关', function()
         GenBox:AddToggle('AfkOn', {
             Text = TXT.SW_AFK, Default = Cfg.afkOn, Tooltip = TXT.SW_AFK_TIP,
@@ -1355,14 +1542,34 @@ local function buildControls()
                 Func = function()
                     recordingSlot = slot
                     pcall(function() setLabel(UI_MapBtns[slot], TXT.AUTO_MAP_GO) end)
+                    pcall(function()
+                        if UI_MapLbls[slot] then setLabel(UI_MapLbls[slot], TXT.AUTO_MAP_GO) end
+                    end)
                     notify(TXT.AUTO_MAP_GO, 3)
                 end,
             })
         end)
+        -- ★ 独立 Label：按钮文字改不动时，这一行一定显示改后的键
+        tryAdd('键位显示 ' .. slot, function()
+            UI_MapLbls[slot] = AutoBox:AddLabel(TXT.AUTO_KEY_LBL .. tostring(Cfg.keyMap[slot] or '?'))
+        end)
+        -- ★ 每个动作后面跟自己的间隔滑块（setter 写 slotIv[slot]）
+        addNum(AutoBox, 'SlotIv_' .. slot, {
+            Text = slot .. TXT.AUTO_SLOT_IV, Default = Cfg.slotIv[slot] or 0.5,
+            Min = 0.1, Max = 5, Rounding = 2, Tooltip = TXT.AUTO_SLOT_IV_TIP,
+        }, function(v) Cfg.slotIv[slot] = v end)
     end
+    tryAdd('自动长按左键开关', function()
+        AutoBox:AddToggle('HoldLMB', {
+            Text = TXT.SW_HOLD_LMB, Default = Cfg.holdLMB, Tooltip = TXT.SW_HOLD_LMB_TIP,
+            Callback = function(v) setHoldLMB(v) end,
+        })
+    end)
+    tryAdd('长按左键说明', function() AutoBox:AddLabel(TXT.HOLD_LMB_INFO) end)
     tryAdd('自动状态', function() UI_AutoSt = AutoBox:AddLabel(TXT.AUTO_ST) end)
     tryAdd('自动说明1', function() AutoBox:AddLabel(TXT.AUTO_INFO1) end)
     tryAdd('自动说明2', function() AutoBox:AddLabel(TXT.AUTO_INFO2) end)
+    tryAdd('自动说明3', function() AutoBox:AddLabel(TXT.AUTO_INFO3) end)
     -- ===== 设置页左：自动注入 =====
     tryAdd('自动注入开关', function()
         SetBox:AddToggle('KeepAlive', {
@@ -1397,6 +1604,7 @@ local function buildControls()
     tryAdd('注入说明6', function() SetBox:AddLabel(TXT.KEEP_INFO6) end)
     tryAdd('注入说明7', function() SetBox:AddLabel(TXT.KEEP_INFO7) end)
     tryAdd('注入说明8', function() SetBox:AddLabel(TXT.KEEP_INFO8) end)
+    tryAdd('注入说明9', function() SetBox:AddLabel(TXT.KEEP_INFO9) end)
     tryAdd('网址自检', function()
         SetBox:AddButton({
             Text = TXT.AE_CHECK, Tooltip = TXT.AE_CHECK_TIP,
@@ -1407,6 +1615,22 @@ local function buildControls()
                 else
                     notify(TXT.AE_CHECK_FAIL, 6)
                 end
+            end,
+        })
+    end)
+    tryAdd('强制重建自动注入', function()
+        SetBox:AddButton({
+            Text = TXT.KEEP_REBUILD, Tooltip = TXT.KEEP_REBUILD_TIP,
+            Func = function() forceRebuildAuto() end,
+        })
+    end)
+    tryAdd('入口数量自检', function()
+        SetBox:AddButton({
+            Text = TXT.KEEP_CHECK_BTN,
+            Func = function()
+                local n = aeCount()
+                setLabel(UI_AEState, TXT.AE_STATE .. TXT.KEEP_CHECK .. tostring(n) .. TXT.KEEP_CHECK_UNIT)
+                notify(TXT.KEEP_CHECK .. tostring(n) .. TXT.KEEP_CHECK_UNIT, 4)
             end,
         })
     end)
@@ -1521,9 +1745,14 @@ local function buildControls()
                 Cfg.speedOn, Cfg.weaponFireRate = true, 0.01
                 Cfg.equipOn, Cfg.lastWeapon = false, ''
                 Cfg.flyOn, Cfg.flySpeed = false, 2
+                Cfg.flyUp, Cfg.flyDown = false, false
                 Cfg.afkOn = true
                 Cfg.hitPerFrame = 4
                 Cfg.autoKeyOn, Cfg.autoKeyInterval = false, 0.5
+                Cfg.slotIv = { E = 0.5, R = 0.5, Q = 0.5, F = 0.5, C = 0.5, V = 0.5 }
+                Cfg.holdLMB = false
+                pcall(function() sendLMB(false) end)
+                slotNext = {}
                 Cfg.keyMap = { E = 'E', R = 'R', Q = 'Q', F = 'F', C = 'C', V = 'V' }
                 Cfg.slotOn = { E = true, R = true, Q = true, F = true, C = true, V = true }
                 Cfg.noclipOn, Cfg.noRecoilOn = false, false
@@ -1541,8 +1770,11 @@ local function buildControls()
                         if Toggles.SpeedOn then Toggles.SpeedOn:SetValue(true) end
                         if Toggles.EquipOn then Toggles.EquipOn:SetValue(false) end
                         if Toggles.FlyOn then Toggles.FlyOn:SetValue(false) end
+                        if Toggles.FlyUp then Toggles.FlyUp:SetValue(false) end
+                        if Toggles.FlyDown then Toggles.FlyDown:SetValue(false) end
                         if Toggles.AfkOn then Toggles.AfkOn:SetValue(true) end
                         if Toggles.AutoKeyOn then Toggles.AutoKeyOn:SetValue(false) end
+                        if Toggles.HoldLMB then Toggles.HoldLMB:SetValue(false) end
                         for _, s in ipairs({'E','R','Q','F','C','V'}) do
                             if Toggles['Slot_' .. s] then Toggles['Slot_' .. s]:SetValue(true) end
                         end
@@ -1562,6 +1794,9 @@ local function buildControls()
                         if Options.WeaponFireRate then Options.WeaponFireRate:SetValue(0.01) end
                         if Options.FlySpeed then Options.FlySpeed:SetValue(2) end
                         if Options.AutoKeyInterval then Options.AutoKeyInterval:SetValue(0.5) end
+                        for _, s2 in ipairs({'E','R','Q','F','C','V'}) do
+                            if Options['SlotIv_' .. s2] then Options['SlotIv_' .. s2]:SetValue(0.5) end
+                        end
                         if Options.WaveInterval then Options.WaveInterval:SetValue(0.5) end
                         if Options.UiScale then Options.UiScale:SetValue('1') end
                     end
@@ -1730,13 +1965,15 @@ local function startLoops()
                 setLabel(UI_State2, '僵尸：' .. tostring(dir and #dir:GetChildren() or 0)
                     .. '　本轮命中：' .. tostring(lastHit))
                 setLabel(UI_GenSt, '飞行：' .. (Cfg.flyOn and '开' or '关')
+                    .. '　上/下：' .. (Cfg.flyUp and '升' or (Cfg.flyDown and '降' or '停'))
                     .. '　防挂机：' .. (Cfg.afkOn and '开' or '关')
                     .. '　穿墙：' .. (Cfg.noclipOn and '开' or '关')
                     .. '　无后坐：' .. (Cfg.noRecoilOn and '开' or '关'))
                 setLabel(UI_WaveSt, '跳波：' .. (Cfg.waveOn and '开' or '关')
                     .. '　间隔：' .. tostring(Cfg.waveInterval))
                 setLabel(UI_AutoSt, '自动按键：' .. (Cfg.autoKeyOn and '开' or '关')
-                    .. '　间隔：' .. tostring(Cfg.autoKeyInterval))
+                    .. '　长按左键：' .. (Cfg.holdLMB and '开' or '关')
+                    .. '　各槽位独立间隔')
             end)
             lastHit = 0
         end
@@ -1806,16 +2043,29 @@ local function startLoops()
             if t:IsA('Tool') and t ~= keep then pcall(function() t.Parent = bp end) end
         end
     end)
-    -- ★ 自动按键：按间隔依次触发已勾选的 E/R/Q/F/C/V，键位来自映射表
+    -- ★ 自动按键：每个槽位按【自己的】slotIv 独立计时，互不等待
     task.spawn(function()
         while true do
-            task.wait(math.max(0.2, Cfg.autoKeyInterval or 0.5))
+            task.wait(0.05)
             if not Cfg.autoKeyOn then continue end
+            local now = tick()
             for _, slot in ipairs({'E','R','Q','F','C','V'}) do
                 if Cfg.slotOn[slot] then
-                    pcall(function() tapKey(Cfg.keyMap[slot]) end)
-                    task.wait(0.06)
+                    local iv = math.max(0.1, tonumber(Cfg.slotIv[slot]) or 0.5)
+                    if now >= (slotNext[slot] or 0) then
+                        slotNext[slot] = now + iv
+                        pcall(function() tapKey(Cfg.keyMap[slot]) end)
+                    end
                 end
+            end
+        end
+    end)
+    -- ★ 自动长按左键：按住不放，每 0.4 秒补一次 down，绝不发 up
+    task.spawn(function()
+        while true do
+            task.wait(0.4)
+            if Cfg.holdLMB then
+                pcall(function() sendLMB(true) end)
             end
         end
     end)
