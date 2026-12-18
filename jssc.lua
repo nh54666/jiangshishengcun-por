@@ -312,8 +312,8 @@ genv.ZAV3_READY = false
 genv.ZAV3_JOBID = game.JobId
 -- ★ 二次注入标记：>1 表示本次是替换注入，跳过 3 秒渐进加载动画
 genv.ZAV3_REINJECT = genv.ZAV3_REINJECT or 1
-local REINJECT = (genv.ZAV3_REINJECT > 1)
-local MANUAL_FIRST = (genv.ZAV3_INJCOUNT <= 1)
+local REINJECT = ((genv.ZAV3_REINJECT or 1) > 1)
+local MANUAL_FIRST = ((genv.ZAV3_INJCOUNT or 0) <= 1)
 genv.ZAV3_INJCOUNT = (genv.ZAV3_INJCOUNT or 0) + 1
 local queueteleport = (type(queue_on_teleport) == 'function' and queue_on_teleport)
     or (syn and type(syn.queue_on_teleport) == 'function' and syn.queue_on_teleport)
@@ -414,14 +414,14 @@ if (Cfg.cfgVer or 0) < 14 then
 end
 if (Cfg.cfgVer or 0) < 15 then
     Cfg.cfgVer = 15
-    if type(Cfg.flySpeed) ~= 'number' or Cfg.flySpeed < 1 or Cfg.flySpeed > 20 then
+    Cfg.flySpeed = math.max(1, math.min(20, tonumber(Cfg.flySpeed) or 2)) ; if false then
         Cfg.flySpeed = 2
     end
 end
 if (Cfg.cfgVer or 0) < 16 then
     Cfg.cfgVer = 16
     -- 三个开关已删除：Cfg 里不再有这些键，keysOnly 合并会忽略老存档残留
-    if type(Cfg.flySpeed) ~= 'number' or Cfg.flySpeed < 1 or Cfg.flySpeed > 20 then
+    Cfg.flySpeed = math.max(1, math.min(20, tonumber(Cfg.flySpeed) or 2)) ; if false then
         Cfg.flySpeed = 2
     end
     if Cfg.afkOn == nil then Cfg.afkOn = true end
@@ -580,7 +580,8 @@ local function nearestZombie()
     if not d then return nil end
     local p0 = hr.CFrame.Position
     local best, bestD = nil, nil
-    local lim = (Cfg.range and Cfg.range > 0) and Cfg.range or nil
+    local rngN = tonumber(Cfg.range)
+local lim = (rngN and rngN > 0) and rngN or nil
     for _, z in ipairs(d:GetChildren()) do
         local zr = z:FindFirstChild('HumanoidRootPart') or z.PrimaryPart
         if zr then
@@ -2061,8 +2062,8 @@ local function startLoops()
             for _, z in ipairs(dir:GetChildren()) do
                 local zr, id = rootOf(z), zid(z)
                 if zr and id then
-                    if Cfg.zombieCd > 0 and cd[id] and (now - cd[id]) < Cfg.zombieCd then continue end
-                    if Cfg.range > 0 and (zr.Position - hr.Position).Magnitude > Cfg.range then continue end
+                    if (tonumber(Cfg.zombieCd) or 0) > 0 and cd[id] and (now - cd[id]) < (tonumber(Cfg.zombieCd) or 0) then continue end
+                    if (tonumber(Cfg.range) or 0) > 0 and (zr.Position - hr.Position).Magnitude > (tonumber(Cfg.range) or 0) then continue end
                     cd[id] = now
                     queue[#queue + 1] = { id = id, pos = zr.CFrame.Position }
                 end
@@ -2186,7 +2187,7 @@ local function startLoops()
             local now = tick()
             for _, slot in ipairs({'E','R','Q','F','C','V'}) do
                 if Cfg.slotOn[slot] then
-                    local iv = math.max(0.1, tonumber(Cfg.slotIv[slot]) or 0.5)
+                    local iv = math.max(0.1, tonumber(Cfg.slotIv and Cfg.slotIv[slot]) or 0.5)
                     if now >= (slotNext[slot] or 0) then
                         slotNext[slot] = now + iv
                         pcall(function() tapKey(Cfg.keyMap[slot]) end)
