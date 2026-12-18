@@ -2460,7 +2460,7 @@ task.spawn(function()
     pcall(function()
         if genv.ZAV3_READY then return end
         genv.__zBootTry = (genv.__zBootTry or 0) + 1
-        if genv.__zBootTry > 3 then return end
+        if (genv.__zBootTry or 0) > 3 then return end
         if splashLbl then splashLbl.Text = TXT.BOOT_RETRY .. ' ' .. tostring(genv.__zBootTry) .. '/3' end
         task.delay(3, function()
             pcall(function()
