@@ -177,6 +177,8 @@ local TXT = {
     WAVE_INFO2 = '固定参数 true，与你给的代码一字不差',
     -- 自动注入
     SW_KEEP = '自动注入(换服/传送后重跑)',
+    SW_AIM = '自动瞄准最近僵尸',
+    SW_AIM_TIP = '开启：每发开火方向指向离你最近的僵尸，不会一直打同一个方向；关闭：方向恒取相机朝向（旧行为）',
     SW_KEEP_TIP = 'Infinite Yield 6.5 同款：OnTeleport 排一行固定网址 loadstring',
     SW_AE = '写入自动执行入口文件',
     SW_AE_TIP = '额外把一行固定网址写到 4 个常见自动执行路径，供执行器每次进游戏重跑',
@@ -290,14 +292,27 @@ local Http = game:GetService('HttpService')
 local lp = Players.LocalPlayer
 -- ---------- 防重复加载 + 传送队列别名（IY 同款）----------
 local zNow = tick()
-if genv.ZAV3_READY and genv.ZAV3_JOBID == game.JobId then return end
+-- ★ v21：照 Infinite Yield 6.5 源码 6577-6583 的防重入写法。IY 用模块级
+--   IY_LOADED 标记（sendnotice 里 genv.IY_LOADED=true）防重复加载；这里同构。
+if genv.ZAV3_LOADED and genv.ZAV3_JOBID == game.JobId then
+    genv.ZAV3_REINJECT = (genv.ZAV3_REINJECT or 0) + 1
+    -- ★ 二次注入：完整停机替换旧实例，而不是直接 return 留两套并存
+    pcall(function()
+        local old = genv.ZAV3_STOP
+        if type(old) == 'function' then pcall(old, 'reinject') end
+    end)
+    task.wait(0.35)
+end
 -- 同服多入口并发时只让第一个跑；15 秒后锁过期，失败仍能重新执行入口重试
 if genv.ZAV3_BUILD_JOB == game.JobId and (zNow - (genv.ZAV3_BUILD_T or 0)) < 15 then return end
 genv.ZAV3_BUILD_JOB = game.JobId
 genv.ZAV3_BUILD_T = zNow
-genv.ZAV3_LOADED = false
+genv.ZAV3_LOADED = true
 genv.ZAV3_READY = false
 genv.ZAV3_JOBID = game.JobId
+-- ★ 二次注入标记：>1 表示本次是替换注入，跳过 3 秒渐进加载动画
+genv.ZAV3_REINJECT = genv.ZAV3_REINJECT or 1
+local REINJECT = (genv.ZAV3_REINJECT > 1)
 local queueteleport = (type(queue_on_teleport) == 'function' and queue_on_teleport)
     or (syn and type(syn.queue_on_teleport) == 'function' and syn.queue_on_teleport)
     or (fluxus and type(fluxus.queue_on_teleport) == 'function' and fluxus.queue_on_teleport)
@@ -328,7 +343,8 @@ local Cfg = {
     waveOn = false,
     waveInterval = 0.5,
     keepAlive = true,
-    writeAE = true,
+    writeAE = true,          -- v21 起与 keepAlive 合并：UI 上只留一个总开关
+    autoAim = true,          -- 自动瞄准最近僵尸（开火方向指向最近僵尸）
     autoUrl = DEFAULT_URL,
     uiScale = 1.0,
     hideHandle = true,
@@ -435,6 +451,11 @@ if (Cfg.cfgVer or 0) < 20 then
     --   老存档里残留的每秒上限字段 Cfg 表已无此键，keysOnly 合并会自动忽略
     Cfg.hitPerFrame = 15
 end
+if (Cfg.cfgVer or 0) < 21 then
+    Cfg.cfgVer = 21
+    if type(Cfg.autoAim) ~= 'boolean' then Cfg.autoAim = true end
+    if Cfg.keepAlive == false then Cfg.writeAE = false end
+end
 CfgSave()
 local function rgb(t)
     return Color3.fromRGB(tonumber(t[1]) or 30, tonumber(t[2]) or 33, tonumber(t[3]) or 39)
@@ -523,6 +544,45 @@ local function fireDir()
     end
     local h = Vector3.new(v.X, 0, v.Z)
     if h.Magnitude < 1e-4 then return Vector3.new(0, 0, -1) end
+    return h.Unit
+end
+-- ★ v21：「自动经常朝一个方向打」——旧版方向恒取相机朝向，人不动视角就永远
+--   打同一侧。开启自动瞄准后，开火方向指向【最近的僵尸】。
+--   朝向本身不强制转向（转向由服务端位置校验管，动 CFrame 会定住），
+--   只改这一发 GunFire 的方向向量。
+local function zombieDir()
+    if not dir then dir = WS:FindFirstChild('Zombies_Local') end
+    return dir
+end
+local function nearestZombie()
+    local hr = myRoot()
+    if not hr then return nil end
+    local d = zombieDir()
+    if not d then return nil end
+    local p0 = hr.CFrame.Position
+    local best, bestD = nil, nil
+    local lim = (Cfg.range and Cfg.range > 0) and Cfg.range or nil
+    for _, z in ipairs(d:GetChildren()) do
+        local zr = z:FindFirstChild('HumanoidRootPart') or z.PrimaryPart
+        if zr then
+            local pp = zr.CFrame.Position
+            local dist = (pp - p0).Magnitude
+            if dist > 0.01 and (not lim or dist <= lim) then
+                if not bestD or dist < bestD then best, bestD = zr, dist end
+            end
+        end
+    end
+    return best
+end
+local function aimDir()
+    if not Cfg.autoAim then return fireDir() end
+    local zr = nearestZombie()
+    if not zr then return fireDir() end
+    local hr = myRoot()
+    if not hr then return fireDir() end
+    local v = zr.CFrame.Position - hr.CFrame.Position
+    local h = Vector3.new(v.X, 0, v.Z)
+    if h.Magnitude < 1e-4 then return fireDir() end
     return h.Unit
 end
 -- ---------- 自动装备：最后一个武器 ----------
@@ -964,10 +1024,45 @@ local function writeAutoExec()
     if pcall(function() writefile(LOCAL_AE, localPayload() .. '\n') end) then n = n + 1 end
     return n
 end
+-- ★ v21：照 IY 6.5 源码 6577-6583 合并成一套（TeleportCheck 防重 +
+--   KeepInfYield 总开关 + updatesaves 存盘）。IY 原文：
+--     Players.LocalPlayer.OnTeleport:Connect(function(State)
+--       if KeepInfYield and (not TeleportCheck) and queueteleport then
+--         TeleportCheck = true
+--         queueteleport("loadstring(game:HttpGet('...source'))()")
+--       end
+--     end)
+--   这里把「传送队列」与「写 autoexec 入口」两个开关合并为 keepAlive 一个，
+--   队列每次传送都重排（冷却 2 秒），不再用永久标志位锁死。
+local TeleportCheck = false
 local function keepState()
     if not Cfg.keepAlive then return TXT.KEEP_OFF_STATE end
-    if not queueteleport then return '不支持传送队列' end
-    return '已开启（换服可用）'
+    if not queueteleport then return '已开启（仅入口文件，执行器不支持传送队列）' end
+    return '已开启（换服/传送可用）'
+end
+local function updatesaves()
+    CfgSave()
+end
+local function setKeepAlive(v)
+    Cfg.keepAlive = v and true or false
+    Cfg.writeAE = Cfg.keepAlive     -- 两开关合并：开则都开，关则都清
+    if Cfg.keepAlive then TeleportCheck = false end
+    pcall(applyKeep)
+    pcall(updatesaves)
+end
+genv.ZAV3_SetKeepAlive = setKeepAlive
+-- 传送触发：IY 同构（每次传送都排，2 秒冷却防同一次多回调）
+local function onTeleportIY(_)
+    if not Cfg.keepAlive then return end
+    if TeleportCheck then return end
+    if not queueteleport then return end
+    local now = tick()
+    if (now - (genv.__zLastQueue or 0)) < 2 then return end
+    genv.__zLastQueue = now
+    TeleportCheck = true
+    enqueue()
+    -- IY 的 TeleportCheck 是永久标志；这里 3 秒后解锁，保证下一次传送还能排
+    task.delay(3, function() TeleportCheck = false end)
 end
 local function enqueue()
     if not queueteleport then return false end
@@ -1099,6 +1194,8 @@ local function addNum(box, idx, opts, key, onChanged)
 end
 -- ---------- 加载浮层 ----------
 local function splashShow(i, total)
+    -- ★ 二次注入不显示加载动画
+    if REINJECT then return end
     if not splashGui then
         pcall(function()
             local host = (type(gethui) == 'function' and gethui())
@@ -1582,6 +1679,12 @@ local function buildControls()
             Min = 0.1, Max = 5, Rounding = 2, Tooltip = TXT.AUTO_SLOT_IV_TIP,
         }, function(v) Cfg.slotIv[slot] = v end)
     end
+    tryAdd('自动瞄准', function()
+        Box:AddToggle('AutoAim', {
+            Text = TXT.SW_AIM, Default = Cfg.autoAim, Tooltip = TXT.SW_AIM_TIP,
+            Callback = function(v) Cfg.autoAim = v and true or false CfgSave() end,
+        })
+    end)
     tryAdd('自动状态', function() UI_AutoSt = AutoBox:AddLabel(TXT.AUTO_ST) end)
     tryAdd('自动说明1', function() AutoBox:AddLabel(TXT.AUTO_INFO1) end)
     tryAdd('自动说明2', function() AutoBox:AddLabel(TXT.AUTO_INFO2) end)
@@ -1590,13 +1693,13 @@ local function buildControls()
     tryAdd('自动注入开关', function()
         SetBox:AddToggle('KeepAlive', {
             Text = TXT.SW_KEEP, Default = Cfg.keepAlive, Tooltip = TXT.SW_KEEP_TIP,
-            Callback = function(v) Cfg.keepAlive = v CfgSave() applyKeep() end,
+            Callback = function(v) pcall(function() setKeepAlive(v) end) end,
         })
     end)
     tryAdd('入口文件开关', function()
         SetBox:AddToggle('WriteAE', {
             Text = TXT.SW_AE, Default = Cfg.writeAE, Tooltip = TXT.SW_AE_TIP,
-            Callback = function(v) Cfg.writeAE = v CfgSave() applyKeep() end,
+            Callback = function(v) pcall(function() setKeepAlive(v) end) end,
         })
     end)
     tryAdd('自动注入状态', function()
@@ -1895,7 +1998,7 @@ local function doFireOnce()
     if not (GunFire and hr) then return end
     genv.__zSelf = true
     pcall(function()
-        GunFire:FireServer(curInternal(), hr.CFrame.Position + originOffset, fireDir())
+        GunFire:FireServer(curInternal(), hr.CFrame.Position + originOffset, aimDir())
     end)
     genv.__zSelf = false
 end
@@ -2142,7 +2245,7 @@ end
 -- ---------- 3 秒分阶段加载（大厅不卡）----------
 local steps = {}
 steps[1] = function()
-    splashShow(1, 6)
+    if not REINJECT then splashShow(1, 6) end
 end
 steps[2] = function()
     local repo = 'https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/'
@@ -2191,6 +2294,51 @@ steps[3] = function()
     SetBox = Tabs.Settings:AddLeftGroupbox(TXT.GBOX_SET)
     UiBox = Tabs.Settings:AddRightGroupbox(TXT.GBOX_UI)
     -- ★ 只有窗口真的建出来，才允许后面的入口执行被防重挡掉
+    -- ★ v21：注册停机函数，供「二次注入替换旧实例」与设置页按钮调用
+    genv.ZAV3_STOP = function(reason)
+        pcall(function()
+            local conns = genv.ZAV3_CONNS
+            if type(conns) == 'table' then
+                for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+            end
+            genv.ZAV3_CONNS = {}
+        end)
+        pcall(function()
+            for _, g in ipairs({ 'ZAV3_加载浮层', 'ZAV3_手柄', 'ZAV3_浮动按钮' }) do
+                local pools = {}
+                pcall(function() pools[#pools + 1] = gethui() end)
+                pools[#pools + 1] = game:GetService('CoreGui')
+                pools[#pools + 1] = lp:FindFirstChild('PlayerGui')
+                for _, pp in ipairs(pools) do
+                    pcall(function()
+                        local o = pp and pp:FindFirstChild(g)
+                        if o then o:Destroy() end
+                    end)
+                end
+            end
+        end)
+        pcall(function() if Library and Library.Destroy then Library:Destroy() end end)
+        pcall(function() if winFrame then winFrame:Destroy() end end)
+        if reason ~= 'reinject' then
+            pcall(function() genv.KillAuraEnabled = false end)
+            pcall(function()
+                local c = curChar()
+                if c then
+                    local h = c:FindFirstChildOfClass('Humanoid')
+                    if h then pcall(function() h.PlatformStand = false end) end
+                    local an = c:FindFirstChild('Animate')
+                    if an then an.Disabled = false end
+                    for _, b in ipairs(c:GetDescendants()) do
+                        if b:IsA('BodyVelocity') or b:IsA('BodyGyro') or b:IsA('BodyPosition') then
+                            pcall(function() b:Destroy() end)
+                        end
+                    end
+                end
+            end)
+            genv.ZAV3_LOADED = false
+            genv.ZAV3_REINJECT = 0
+        end
+    end
     genv.ZAV3_READY = true
     log(TXT.WIN_OK)
 end
@@ -2246,13 +2394,7 @@ steps[6] = function()
         if Cfg.noRecoilOn then applyNoRecoil() end
     end)
     pcall(function()
-        lp.OnTeleport:Connect(function(state)
-            if not Cfg.keepAlive or not queueteleport then return end
-            local now = tick()
-            if now - (genv.__zLastQueue or 0) < 2 then return end
-            genv.__zLastQueue = now
-            enqueue()
-        end)
+        lp.OnTeleport:Connect(onTeleportIY)
     end)
     pcall(function()
         if ThemeManager and SaveManager then
@@ -2271,11 +2413,13 @@ steps[6] = function()
     notify(TXT.NOTIFY_OK, 6)
     splashHide()
 end
+genv.ZAV3_CONNS = genv.ZAV3_CONNS or {}
+local waitStep = REINJECT and 0.05 or STEP_WAIT
 task.spawn(function()
     for i, fn in ipairs(steps) do
         local ok, err = pcall(fn)
         if not ok then log('加载段失败', i, err) end
-        if i < #steps then task.wait(STEP_WAIT) end
+        if i < #steps then task.wait(waitStep) end
     end
     -- ★ 「有时候加载不出来」：6 段跑完仍未 READY（库拉取失败 / 窗口没建出来）
     --   就清掉构建锁，延迟 3 秒自举重新执行入口那一行，最多 3 次。
