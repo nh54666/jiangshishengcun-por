@@ -312,25 +312,13 @@ genv.ZAV3_READY = false
 genv.ZAV3_JOBID = game.JobId
 -- ★ 二次注入标记：>1 表示本次是替换注入，跳过 3 秒渐进加载动画
 genv.ZAV3_REINJECT = genv.ZAV3_REINJECT or 1
-local UI_Errs = {}
 local REINJECT = (genv.ZAV3_REINJECT > 1)
 local MANUAL_FIRST = (genv.ZAV3_INJCOUNT <= 1)
 genv.ZAV3_INJCOUNT = (genv.ZAV3_INJCOUNT or 0) + 1
-Cfg.injCount = genv.ZAV3_INJCOUNT
 local queueteleport = (type(queue_on_teleport) == 'function' and queue_on_teleport)
     or (syn and type(syn.queue_on_teleport) == 'function' and syn.queue_on_teleport)
     or (fluxus and type(fluxus.queue_on_teleport) == 'function' and fluxus.queue_on_teleport)
     or nil
--- ---------- 平台探测 ----------
-local MOBILE = false
-pcall(function()
-	local UIS2 = game:GetService('UserInputService')
-	local okT, okK = pcall(function() return UIS2.TouchEnabled end), pcall(function() return UIS2.KeyboardEnabled end)
-	local t = okT and UIS2.TouchEnabled or false
-	local k = okK and UIS2.KeyboardEnabled or true
-	MOBILE = (t and not k) or (t and (tostring(lp.PlatformName or ''):lower():match('console|mobile|phone|tablet|ios|android')) ~= nil)
-end)
-genv.ZAV3_MOBILE = MOBILE
 -- ---------- 配置 ----------
 local Cfg = {
     cfgVer = 0,
@@ -338,9 +326,9 @@ local Cfg = {
     range = 0,
     auraInterval = 0.15,
     zombieCd = 0,
-    hitPerFrame = (MOBILE and 6) or 15,
+    hitPerFrame = 15,
     speedOn = true,
-    weaponFireRate = (MOBILE and 0.05) or 0.01,
+    weaponFireRate = 0.01,
     equipOn = false,
     lastWeapon = '',
     flyOn = false,
@@ -357,13 +345,12 @@ local Cfg = {
     waveOn = false,
     waveInterval = 0.5,
     keepAlive = true,
-    writeAE = true,          -- v23 起与 keepAlive 合并：UI 上只留一个总开关
+    writeAE = true,          -- v22 起与 keepAlive 合并：UI 上只留一个总开关
     autoAim = true,          -- 自动瞄准最近僵尸（开火方向指向最近僵尸）
     autoUrl = DEFAULT_URL,
     uiScale = 1.0,
     autoFit = true,
-    autoFitMin = (MOBILE and 0.32) or 0.45,
-    injCount = 0,
+    
     hideHandle = true,
     floatOn = true,
     fx = 0.02,
@@ -1234,7 +1221,7 @@ local function splashShow(i, total)
                 or lp:FindFirstChild('PlayerGui') or game:GetService('CoreGui')
             splashGui = Instance.new('ScreenGui')
             splashGui.Name = 'ZAV3_加载浮层'
-pcall(function() splashGui:SetAttribute('ZAV3_OWNED', true) end)            splashGui.ResetOnSpawn = false
+            splashGui.ResetOnSpawn = false
             splashGui.DisplayOrder = 10005
             splashGui.IgnoreGuiInset = true
             splashGui.Parent = host
@@ -1317,7 +1304,7 @@ applyScale = function()
     local v = math.max(0.6, math.min(1.6, Cfg.uiScale or 1))
     if Cfg.autoFit ~= false then
         local ok, f = pcall(autoFitFactor)
-        if ok and type(f) == 'number' then v = math.max((Cfg.autoFitMin or 0.45), math.min(1.6, f)) end
+        if ok and type(f) == 'number' then v = math.max(0.45, math.min(1.6, f)) end
     end
     Cfg.uiScale = v
     if scaleObj then pcall(function() scaleObj.Scale = v end) end
@@ -1476,7 +1463,7 @@ local function buildFloat()
     if not HOST then return end
     pcall(function()
         floatGui = Instance.new('ScreenGui')
-pcall(function() floatGui:SetAttribute('ZAV3_OWNED', true) end)        floatGui.Name = 'ZAV3_手机按钮'
+        floatGui.Name = 'ZAV3_手机按钮'
         floatGui.ResetOnSpawn = false
         floatGui.DisplayOrder = 10001
         floatGui.IgnoreGuiInset = true
@@ -1676,12 +1663,7 @@ local function buildControls()
     tryAdd('跳波说明2', function() WaveBox:AddLabel(TXT.WAVE_INFO2) end)
     -- ===== 光环页 分组4：自动（E/R/Q/F + 升级血量C + 升级V）=====
     tryAdd('自动按键总开关', function()
-        local tryAdd = function(nm, fn)
-    local okR, v = pcall(fn)
-    if not okR then UI_Errs[#UI_Errs + 1] = nm end
-    return okR and v or nil
-end
-AutoBox:AddToggle('AutoKeyOn', {
+        AutoBox:AddToggle('AutoKeyOn', {
             Text = TXT.AUTO_MASTER, Default = Cfg.autoKeyOn, Tooltip = TXT.AUTO_MASTER_TIP,
             Callback = function(v) Cfg.autoKeyOn = v CfgSave() end,
         })
@@ -1735,10 +1717,10 @@ AutoBox:AddToggle('AutoKeyOn', {
             Callback = function(v) Cfg.autoAim = v and true or false CfgSave() end,
         })
     end)
-    tryAdd('自动状态', function() UI_AutoSt = tryAdd('st', function() return AutoBox:AddLabel(TXT.AUTO_ST) end) end)
-    tryAdd('自动说明1', function() tryAdd('i1', function() return AutoBox:AddLabel(TXT.AUTO_INFO1) end) end)
-    tryAdd('自动说明2', function() tryAdd('i2', function() return AutoBox:AddLabel(TXT.AUTO_INFO2) end) end)
-    tryAdd('自动说明3', function() tryAdd('i3', function() return AutoBox:AddLabel(TXT.AUTO_INFO3) end) end)
+    tryAdd('自动状态', function() UI_AutoSt = AutoBox:AddLabel(TXT.AUTO_ST) end)
+    tryAdd('自动说明1', function() AutoBox:AddLabel(TXT.AUTO_INFO1) end)
+    tryAdd('自动说明2', function() AutoBox:AddLabel(TXT.AUTO_INFO2) end)
+    tryAdd('自动说明3', function() AutoBox:AddLabel(TXT.AUTO_INFO3) end)
     -- ===== 设置页左：自动注入 =====
     tryAdd('自动注入开关', function()
         SetBox:AddToggle('KeepAlive', {
@@ -2325,7 +2307,6 @@ end
 steps[3] = function()
     splashShow(3, 6)
     if not Library then return end
-    local function safeBuild()
     Window = Library:CreateWindow({
         Title = TXT.NOTIFY_TITLE,
         Center = true,
@@ -2370,26 +2351,7 @@ steps[3] = function()
         end)
         pcall(function() if Library and Library.Destroy then Library:Destroy() end end)
         pcall(function() if winFrame then winFrame:Destroy() end end)
-pcall(function()
-	local svc = game:GetService
-	for _,cg in ipairs({svc('CoreGui'), svc('Players').LocalPlayer:WaitForChild('PlayerGui')}) do
-		for _,g in ipairs(cg:GetChildren()) do
-			if g:IsA('ScreenGui') then
-				local nm = tostring(g.Name or '')
-				local kill = nm:find('ZAV3') or g:GetAttribute('ZAV3_OWNED')
-				if not kill and nm == 'main' then
-					for _,d in ipairs(g:GetDescendants()) do
-						if d:IsA('TextLabel') and tostring(d.Text or ''):find('杀戮光环') then kill = true break end
-					end
-				end
-				if kill then pcall(function() g:Destroy() end) end
-			end
-		end
-	end
-	for _,o in ipairs(workspace.CurrentCamera:GetChildren()) do
-		if o:IsA('UIScale') or tostring(o.Name or ''):find('ZAV3') then pcall(function() o:Destroy() end) end
-	end
-end)        if reason ~= 'reinject' then
+        if reason ~= 'reinject' then
             pcall(function() genv.KillAuraEnabled = false end)
             pcall(function()
                 local c = curChar()
@@ -2411,15 +2373,6 @@ end)        if reason ~= 'reinject' then
     end
     genv.ZAV3_READY = true
     log(TXT.WIN_OK)
-    end
-    local okB, errB = pcall(safeBuild)
-    if not okB then
-        genv.ZAV3_UI_ERR = tostring(errB)
-        pcall(splashHide)
-        pcall(function() notify('UI 构建异常', '核心功能仍在运行', 6) end)
-    elseif #UI_Errs > 0 then
-        genv.ZAV3_UI_SKIP = table.concat(UI_Errs, ',')
-    end
 end
 steps[4] = function()
     splashShow(4, 6)
