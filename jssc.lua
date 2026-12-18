@@ -292,7 +292,7 @@ local Http = game:GetService('HttpService')
 local lp = Players.LocalPlayer
 -- ---------- 防重复加载 + 传送队列别名（IY 同款）----------
 local zNow = tick()
--- ★ v21：照 Infinite Yield 6.5 源码 6577-6583 的防重入写法。IY 用模块级
+-- ★ v22：照 Infinite Yield 6.5 源码 6577-6583 的防重入写法。IY 用模块级
 --   IY_LOADED 标记（sendnotice 里 genv.IY_LOADED=true）防重复加载；这里同构。
 if genv.ZAV3_LOADED and genv.ZAV3_JOBID == game.JobId then
     genv.ZAV3_REINJECT = (genv.ZAV3_REINJECT or 0) + 1
@@ -313,6 +313,9 @@ genv.ZAV3_JOBID = game.JobId
 -- ★ 二次注入标记：>1 表示本次是替换注入，跳过 3 秒渐进加载动画
 genv.ZAV3_REINJECT = genv.ZAV3_REINJECT or 1
 local REINJECT = (genv.ZAV3_REINJECT > 1)
+local MANUAL_FIRST = (genv.ZAV3_INJCOUNT <= 1)
+genv.ZAV3_INJCOUNT = (genv.ZAV3_INJCOUNT or 0) + 1
+Cfg.injCount = genv.ZAV3_INJCOUNT
 local queueteleport = (type(queue_on_teleport) == 'function' and queue_on_teleport)
     or (syn and type(syn.queue_on_teleport) == 'function' and syn.queue_on_teleport)
     or (fluxus and type(fluxus.queue_on_teleport) == 'function' and fluxus.queue_on_teleport)
@@ -343,10 +346,12 @@ local Cfg = {
     waveOn = false,
     waveInterval = 0.5,
     keepAlive = true,
-    writeAE = true,          -- v21 起与 keepAlive 合并：UI 上只留一个总开关
+    writeAE = true,          -- v22 起与 keepAlive 合并：UI 上只留一个总开关
     autoAim = true,          -- 自动瞄准最近僵尸（开火方向指向最近僵尸）
     autoUrl = DEFAULT_URL,
     uiScale = 1.0,
+    autoFit = true,
+    injCount = 0,
     hideHandle = true,
     floatOn = true,
     fx = 0.02,
@@ -389,7 +394,7 @@ local function CfgSave()
     if not ok then return false end
     local a = pcall(function() writefile(CFG_FILE, js) end)
     local ok2, js2 = pcall(function()
-        return Http:JSONEncode({ colors = Cfg.colors, uiScale = Cfg.uiScale,
+        return Http:JSONEncode({ colors = Cfg.colors, uiScale = Cfg.uiScale, autoFit = Cfg.autoFit,
             fx = Cfg.fx, fy = Cfg.fy, floatOn = Cfg.floatOn })
     end)
     local b = false
@@ -469,7 +474,22 @@ local UI_KeepState, UI_AEState, UI_State1, UI_State2
 local UI_SpeedLbl, UI_GunLbl, UI_LastLbl, UI_GenSt, UI_WaveSt, UI_AutoSt
 local UI_MapBtns, UI_MapLbls = {}, {}
 local slotNext = {}
-local toggleUI, applyScale, applyColors, applyHiddenState, setLabel, notify
+local toggleUI, applyScale, applyColors, applyHiddenState, setLabel, notify, autoFitFactor
+local function autoFitFactor()
+    local vp = camera.ViewportSize
+    local w, h = vp.X, vp.Y
+    if w < 1 or h < 1 then return 1 end
+    local short = math.min(w, h)
+    local s
+    if short <= 500 then s = 0.5
+    elseif short <= 700 then s = 0.5 + (short - 500) / 200 * 0.2
+    elseif short <= 900 then s = 0.7 + (short - 700) / 200 * 0.15
+    elseif short <= 1200 then s = 0.85 + (short - 900) / 300 * 0.15
+    else s = 1.0 end
+    if w < 760 and h > w then s = s * 0.9 end
+    return s
+end
+local UI_BASE_W = 560
 local recordingSlot, uiHidden = nil, false
 local VIM = nil
 pcall(function() VIM = game:GetService('VirtualInputManager') end)
@@ -546,7 +566,7 @@ local function fireDir()
     if h.Magnitude < 1e-4 then return Vector3.new(0, 0, -1) end
     return h.Unit
 end
--- ★ v21：「自动经常朝一个方向打」——旧版方向恒取相机朝向，人不动视角就永远
+-- ★ v22：「自动经常朝一个方向打」——旧版方向恒取相机朝向，人不动视角就永远
 --   打同一侧。开启自动瞄准后，开火方向指向【最近的僵尸】。
 --   朝向本身不强制转向（转向由服务端位置校验管，动 CFrame 会定住），
 --   只改这一发 GunFire 的方向向量。
@@ -1024,7 +1044,7 @@ local function writeAutoExec()
     if pcall(function() writefile(LOCAL_AE, localPayload() .. '\n') end) then n = n + 1 end
     return n
 end
--- ★ v21：照 IY 6.5 源码 6577-6583 合并成一套（TeleportCheck 防重 +
+-- ★ v22：照 IY 6.5 源码 6577-6583 合并成一套（TeleportCheck 防重 +
 --   KeepInfYield 总开关 + updatesaves 存盘）。IY 原文：
 --     Players.LocalPlayer.OnTeleport:Connect(function(State)
 --       if KeepInfYield and (not TeleportCheck) and queueteleport then
@@ -1195,7 +1215,7 @@ end
 -- ---------- 加载浮层 ----------
 local function splashShow(i, total)
     -- ★ 二次注入不显示加载动画
-    if REINJECT then return end
+    if REINJECT or not MANUAL_FIRST then return end
     if not splashGui then
         pcall(function()
             local host = (type(gethui) == 'function' and gethui())
@@ -1283,8 +1303,21 @@ end
 -- ---------- 缩放 / 配色 / 隐藏状态 ----------
 applyScale = function()
     local v = math.max(0.6, math.min(1.6, Cfg.uiScale or 1))
+    if Cfg.autoFit ~= false then
+        local ok, f = pcall(autoFitFactor)
+        if ok and type(f) == 'number' then v = math.max(0.45, math.min(1.6, f)) end
+    end
     Cfg.uiScale = v
     if scaleObj then pcall(function() scaleObj.Scale = v end) end
+    if Cfg.autoFit ~= false and scaleObj and winFrame then
+        pcall(function()
+            local ax = (winFrame.AbsoluteSize.X or 0)
+            if ax > 1 then
+                local s2 = math.min(1.6, (UI_BASE_W or 560) / ax) * (Cfg.uiScale or 1)
+                scaleObj.Scale = s2
+            end
+        end)
+    end
 end
 applyColors = function()
     local c = Cfg.colors
@@ -2245,7 +2278,7 @@ end
 -- ---------- 3 秒分阶段加载（大厅不卡）----------
 local steps = {}
 steps[1] = function()
-    if not REINJECT then splashShow(1, 6) end
+    if MANUAL_FIRST then splashShow(1, 6) end
 end
 steps[2] = function()
     local repo = 'https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/'
@@ -2294,7 +2327,7 @@ steps[3] = function()
     SetBox = Tabs.Settings:AddLeftGroupbox(TXT.GBOX_SET)
     UiBox = Tabs.Settings:AddRightGroupbox(TXT.GBOX_UI)
     -- ★ 只有窗口真的建出来，才允许后面的入口执行被防重挡掉
-    -- ★ v21：注册停机函数，供「二次注入替换旧实例」与设置页按钮调用
+    -- ★ v22：注册停机函数，供「二次注入替换旧实例」与设置页按钮调用
     genv.ZAV3_STOP = function(reason)
         pcall(function()
             local conns = genv.ZAV3_CONNS
@@ -2414,7 +2447,7 @@ steps[6] = function()
     splashHide()
 end
 genv.ZAV3_CONNS = genv.ZAV3_CONNS or {}
-local waitStep = REINJECT and 0.05 or STEP_WAIT
+local waitStep = (REINJECT or not MANUAL_FIRST) and 0.05 or STEP_WAIT
 task.spawn(function()
     for i, fn in ipairs(steps) do
         local ok, err = pcall(fn)
